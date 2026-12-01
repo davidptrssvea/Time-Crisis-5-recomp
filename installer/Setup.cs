@@ -7,6 +7,7 @@ using System.IO.Compression;
 using System.Linq;
 using System.Reflection;
 using System.Security.Cryptography;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 
 internal static class Setup
@@ -22,36 +23,57 @@ internal static class Setup
     {
         if (args.Length != 0)
         {
-            if (args.Length != 3 || args[0] != "--install") return 2;
-            try { Install(args[1], args[2]); return 0; }
+            if ((args.Length != 2 && args.Length != 3) || args[0] != "--install") return 2;
+            try { Install(args[1], args.Length == 3 ? args[2] : null); return 0; }
             catch (Exception error) { Console.Error.WriteLine(error.Message); return 1; }
         }
 
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
         using (var form = new Form {
-            Text = "Time Crisis 5 Launcher Setup", ClientSize = new Size(635, 237),
+            Text = "Time Crisis 5 Launcher Setup", ClientSize = new Size(635, 162),
             StartPosition = FormStartPosition.CenterScreen, FormBorderStyle = FormBorderStyle.FixedDialog,
             MaximizeBox = false, MinimizeBox = false, Font = SystemFonts.MessageBoxFont
         })
         {
             var game = AddFolder(form, "Existing Time Crisis 5 folder", "Select the folder containing TC5 and Data.", 8);
-            var input = AddFolder(form, "Compatible portable input helper", "Leave this blank to use the game's existing Input folder.", 86);
-            var install = new Button { Text = "Install", Left = 438, Top = 191, Width = 84, Height = 30 };
-            var cancel = new Button { Text = "Close", Left = 530, Top = 191, Width = 84, Height = 30 };
-            form.Controls.AddRange(new Control[] { install, cancel });
+            var status = new Label { Left = 20, Top = 82, Width = 594, Height = 24,
+                Text = "Setup downloads and prepares the input helper automatically." };
+            var install = new Button { Text = "Install", Left = 438, Top = 112, Width = 84, Height = 30 };
+            var cancel = new Button { Text = "Close", Left = 530, Top = 112, Width = 84, Height = 30 };
+            form.Controls.AddRange(new Control[] { status, install, cancel });
             form.AcceptButton = install;
             form.CancelButton = cancel;
             cancel.Click += delegate { form.Close(); };
-            install.Click += delegate {
+            form.FormClosing += delegate(object sender, FormClosingEventArgs e) {
+                if (!install.Enabled && e.CloseReason == CloseReason.UserClosing) e.Cancel = true;
+            };
+            install.Click += async delegate {
+                string folder = game.Text;
+                game.ReadOnly = true;
+                install.Enabled = cancel.Enabled = false;
+                status.Text = "Downloading and preparing input support. This can take a minute.";
                 try
                 {
-                    Install(game.Text, input.Text);
+                    await Task.Run(() => Install(folder, null));
+                    install.Enabled = true;
                     MessageBox.Show(form, "Installation complete. Open Play Time Crisis 5.exe in your game folder.",
                         form.Text, MessageBoxButtons.OK, MessageBoxIcon.Information);
                     form.Close();
                 }
-                catch (Exception error) { MessageBox.Show(form, error.Message, form.Text, MessageBoxButtons.OK, MessageBoxIcon.Error); }
+                catch (Exception error)
+                {
+                    status.Text = "Installation stopped. You can try again.";
+                    MessageBox.Show(form, error.Message, form.Text, MessageBoxButtons.OK, MessageBoxIcon.Error);
+                }
+                finally
+                {
+                    if (!form.IsDisposed)
+                    {
+                        game.ReadOnly = false;
+                        install.Enabled = cancel.Enabled = true;
+                    }
+                }
             };
             Application.Run(form);
         }
@@ -65,6 +87,7 @@ internal static class Setup
         var textbox = new TextBox { Left = 20, Top = top + 27, Width = 500, AccessibleName = name };
         var browse = new Button { Text = "Browse…", Left = 530, Top = top + 25, Width = 84 };
         browse.Click += delegate {
+                if (textbox.ReadOnly) return;
             using (var dialog = new FolderBrowserDialog { Description = name, ShowNewFolderButton = false })
                 if (dialog.ShowDialog(form) == DialogResult.OK) textbox.Text = dialog.SelectedPath;
         };
@@ -97,7 +120,74 @@ internal static class Setup
         try { if (running.Length != 0) throw new InvalidOperationException("Close Time Crisis 5 before installing."); }
         finally { foreach (var process in running) process.Dispose(); }
 
-        string input = String.IsNullOrWhiteSpace(inputLocation) ? Path.Combine(root, "Input") : Path.GetFullPath(inputLocation.Trim());
+        if (!String.IsNullOrWhiteSpace(inputLocation))
+        {
+            InstallFiles(root, Path.GetFullPath(inputLocation.Trim()));
+            return;
+        }
+
+        string stage = Path.Combine(Path.GetTempPath(), "TC5LauncherSetup-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(stage);
+        try { InstallFiles(root, PrepareInputHelper(root, stage)); }
+        finally
+        {
+            try { Directory.Delete(stage, true); }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+    }
+
+    private static string PrepareInputHelper(string root, string stage)
+    {
+        string scriptDirectory = Path.Combine(stage, "installer");
+        string sourceDirectory = Path.Combine(stage, "Input");
+        Directory.CreateDirectory(scriptDirectory);
+        Directory.CreateDirectory(sourceDirectory);
+        string script = Path.Combine(scriptDirectory, "Build-InputHelper.ps1");
+        CopyResource("InputHelperBuildScript", script);
+        CopyResource("InputHelperEdits", Path.Combine(scriptDirectory, "input-helper-edits.json"));
+        CopyResource("InputHelperCursorResponse", Path.Combine(sourceDirectory, "TC5CursorResponse.cs"));
+
+        string shellDirectory = Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0");
+        string output = Path.Combine(stage, "BuiltInput");
+        var start = new ProcessStartInfo {
+            FileName = Path.Combine(shellDirectory, "powershell.exe"),
+            Arguments = "-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"" + script + "\" -Output \"" + output + "\"",
+            WorkingDirectory = stage, CreateNoWindow = true, UseShellExecute = false,
+            RedirectStandardOutput = true, RedirectStandardError = true
+        };
+        start.EnvironmentVariables["PSModulePath"] = Path.Combine(shellDirectory, "Modules");
+        start.EnvironmentVariables["MSBUILDDISABLENODEREUSE"] = "1";
+        using (var process = Process.Start(start))
+        {
+            var stdout = process.StandardOutput.ReadToEndAsync();
+            var stderr = process.StandardError.ReadToEndAsync();
+            process.WaitForExit();
+            if (process.ExitCode == 0) return output;
+            string error = "Setup could not prepare the input helper. Check your internet connection and try again.";
+            try
+            {
+                string logs = Path.Combine(root, "Logs");
+                Directory.CreateDirectory(logs);
+                string log = Path.Combine(logs, "latest-setup.log");
+                File.WriteAllText(log, stdout.Result + Environment.NewLine + stderr.Result);
+                error += Environment.NewLine + Environment.NewLine + log;
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+            throw new InvalidOperationException(error);
+        }
+    }
+
+    private static void CopyResource(string name, string path)
+    {
+        using (var source = Assembly.GetExecutingAssembly().GetManifestResourceStream(name))
+        using (var destination = File.Create(path))
+            source.CopyTo(destination);
+    }
+
+    private static void InstallFiles(string root, string input)
+    {
         foreach (string name in InputFiles)
             if (!File.Exists(Path.Combine(input, name)))
                 throw new InvalidOperationException("Choose the compatible Time Crisis 5 portable input helper folder. Missing: " + name);

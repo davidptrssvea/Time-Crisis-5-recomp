@@ -5,15 +5,22 @@
 )
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
-$vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
-$msbuild = & $vswhere -latest -products '*' -requires Microsoft.Component.MSBuild -find 'MSBuild\**\Bin\MSBuild.exe' | Select-Object -First 1
-if (-not $msbuild) { throw 'MSBuild and the .NET Framework 4.8 Developer Pack are required.' }
+$framework = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319'
+$msbuild = Join-Path $framework 'MSBuild.exe'
+if (-not (Test-Path -LiteralPath $msbuild -PathType Leaf)) { throw 'The Windows .NET Framework runtime is required.' }
+if (-not $FrameworkPathOverride) { $FrameworkPathOverride = $framework }
 $stage = Join-Path ([IO.Path]::GetTempPath()) ('TC5HelperBuild-' + [Guid]::NewGuid().ToString('N'))
 [void][IO.Directory]::CreateDirectory($stage)
 try {
     if (-not $SourceZip) {
         $SourceZip = Join-Path $stage 'upstream.zip'
-        Invoke-WebRequest -UseBasicParsing -Uri 'https://codeload.github.com/argonlefou/DemulShooter/zip/refs/tags/v17.10' -OutFile $SourceZip
+        $protocol = [Net.ServicePointManager]::SecurityProtocol
+        try {
+            [Net.ServicePointManager]::SecurityProtocol = $protocol -bor [Net.SecurityProtocolType]::Tls12
+            Invoke-WebRequest -UseBasicParsing -Uri 'https://codeload.github.com/argonlefou/DemulShooter/zip/refs/tags/v17.10' -OutFile $SourceZip -TimeoutSec 90
+        } finally {
+            [Net.ServicePointManager]::SecurityProtocol = $protocol
+        }
     }
     $archive = (Resolve-Path -LiteralPath $SourceZip).Path
     if ((Get-FileHash -LiteralPath $archive).Hash -ne '5F8E4D2E02B9EAB7E5169F62DC4E8FF45D9324CAEE2732747EE5FC18EDDFE9BE') {
@@ -42,8 +49,8 @@ try {
     Copy-Item -LiteralPath (Join-Path (Split-Path $root) 'Input\TC5CursorResponse.cs') -Destination (Join-Path $source 'DemulShooterX64\Games')
     $Output = [IO.Path]::GetFullPath($Output)
     [void][IO.Directory]::CreateDirectory($Output)
-    $arguments = @('/nologo','/v:minimal','/p:Configuration=Release')
-    if ($FrameworkPathOverride) { $arguments += "/p:FrameworkPathOverride=$FrameworkPathOverride" }
+    $arguments = @('/nologo','/v:minimal','/tv:4.0','/p:Configuration=Release',
+        "/p:TargetFrameworkRootPath=$stage\framework", "/p:FrameworkPathOverride=$FrameworkPathOverride")
     function Build-HelperProject([string]$name, [string]$platform) {
         & $msbuild (Join-Path $source "$name\$name.csproj") @arguments "/p:Platform=$platform"
         if ($LASTEXITCODE -ne 0) { throw "Build failed for $name." }
@@ -52,6 +59,7 @@ try {
     $library = Join-Path $source 'DemulShooterX64\lib'
     [void][IO.Directory]::CreateDirectory($library)
     Copy-Item -LiteralPath (Join-Path $source 'DsCore\bin\Release\DsCore.dll') -Destination $library
+    [void][IO.Directory]::CreateDirectory((Join-Path $source 'DemulShooterX64\obj\x64\Release'))
     Build-HelperProject 'DemulShooterX64' 'x64'
     Build-HelperProject 'DemulShooter_GUI' 'AnyCPU'
     foreach ($name in 'DemulShooterX64.exe','DemulShooterX64.exe.config','DsCore.dll') {

@@ -95,7 +95,8 @@
           "                (message == Win32Define.WM_LBUTTONDOWN || message == Win32Define.WM_MOUSEMOVE))",
           "            {",
           "                var input = (MSLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(MSLLHOOKSTRUCT));",
-          "                _Game?.UpdateCursorAim(input.pt, message == Win32Define.WM_LBUTTONDOWN);",
+          "                var game = _Game;",
+          "                if (game != null) game.UpdateCursorAim(input.pt, message == Win32Define.WM_LBUTTONDOWN);",
           "            }"
         ]
       }

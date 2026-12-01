@@ -4,11 +4,10 @@ Startaren och kompatibilitetsmodulen kör den befintliga 64-bitars Windows-versi
 
 ## Installation
 
-1. Kör `Time-Crisis-5-Launcher-Setup.exe` i Windows och välj din Time Crisis 5-mapp.
-2. Välj mappen med den kompatibla portabla inmatningshjälpen. Finns den redan under spelets `Input` kan du lämna fältet tomt. Se *Bygga inmatningshjälpen* nedan.
-3. Öppna **Play Time Crisis 5.exe** i spelmappen. Tidigare launcherfiler som ersätts får en säkerhetskopia under `Backups`.
+1. Kör `Time-Crisis-5-Launcher-Setup.exe` i Windows, välj din Time Crisis 5-mapp och klicka på **Install**. Installeraren behöver internet för att hämta och förbereda inmatningshjälpen automatiskt.
+2. Öppna **Play Time Crisis 5.exe** i spelmappen. Tidigare launcherfiler som ersätts får en säkerhetskopia under `Backups`.
 
-Releasepaketet innehåller startaren, installeraren och kompatibilitetsmodulerna. Spelprogram, banor, videor, ljud, skärmbilder, spelprofiler och tredjepartsbinärer hämtas från din egen installation eller byggs lokalt enligt nedan. En egen skärmbild under `LauncherAssets/stage-one.jpg` kan användas som bakgrund.
+Releasepaketet innehåller startaren, installeraren och kompatibilitetsmodulerna. Spelfilerna kommer från din egen spelinstallation. En egen skärmbild under `LauncherAssets/stage-one.jpg` kan användas som bakgrund.
 
 ## Pausmeny
 
@@ -102,9 +101,11 @@ Ljuspistoler med absolut position kan använda sin kalibrering mot hela skärmen
 
 Startaren kör den befintliga Windows-versionen med en portabel Time Crisis 5-version av [DemulShooter v17.10](https://github.com/argonlefou/DemulShooter/releases/tag/v17.10) för siktet. Vid problem visar `Logs/latest-run.log` vad som startade. `Logs/latest-input.log` bekräftar att inmatningen anslöt till spelet. `Logs/latest-display.log` visar spelfönstrets storlek om vektorsiktet är valt.
 
-## Bygga inmatningshjälpen
+## Inmatningshjälpen
 
-Projektet använder en lokalt byggd Time Crisis 5-variant av [DemulShooter v17.10](https://github.com/argonlefou/DemulShooter/releases/tag/v17.10). Installera MSBuild och .NET Framework 4.8 Developer Pack. Kör sedan från källkodsmappen i PowerShell:
+Installeraren hämtar källkoden till [DemulShooter v17.10](https://github.com/argonlefou/DemulShooter/releases/tag/v17.10), verifierar dess SHA-256 och bygger Time Crisis 5-varianten lokalt med Windows inbyggda .NET Framework-verktyg. Vid fel finns byggloggen under `Logs/latest-setup.log`.
+
+För ett separat utvecklingsbygge kan du köra samma skript från källkodsmappen i PowerShell:
 
 ```powershell
 .\installer\Build-InputHelper.ps1 -Output "C:\TC5-Input"
@@ -114,10 +115,10 @@ Byggskriptet hämtar och verifierar publicerad källkod, gör Time Crisis 5-anpa
 
 ## Bygga installeraren
 
-Visual Studio Build Tools behöver arbetsbelastningen **Desktop development with C++**. Peka `-InputHelper` på mappen från föregående steg:
+Visual Studio Build Tools behöver arbetsbelastningen **Desktop development with C++**. Byggskriptet förbereder inmatningshjälpen automatiskt:
 
 ```powershell
-.\Build.ps1 -InputHelper "C:\TC5-Input" -Output ".\dist"
+.\Build.ps1 -Output ".\dist"
 ```
 
-Bygget skapar installeraren och dess SHA-256. Installeraren byggs från en uttrycklig lista över launcherfiler. Publicerade versioner med installerare, källkod och SHA-256 finns under [Releases](https://github.com/davidptrssvea/Time-Crisis-5-recomp/releases).
+Ange `-InputHelper "C:\TC5-Input"` för att använda ett befintligt utvecklingsbygge av inmatningshjälpen. Bygget skapar installeraren och dess SHA-256. Publicerade versioner finns under [Releases](https://github.com/davidptrssvea/Time-Crisis-5-recomp/releases).

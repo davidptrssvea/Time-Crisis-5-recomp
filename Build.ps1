@@ -1,14 +1,11 @@
 ﻿param(
-    [Parameter(Mandatory)][string]$InputHelper,
+    [string]$InputHelper,
     [string]$Output = (Join-Path $PSScriptRoot '..')
 )
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
 $framework = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319'
 $csc = Join-Path $framework 'csc.exe'
-$helper = (Resolve-Path -LiteralPath $InputHelper).Path
-$dsCore = Join-Path $helper 'DsCore.dll'
-if (-not (Test-Path -LiteralPath $dsCore -PathType Leaf)) { throw 'InputHelper must contain DsCore.dll.' }
 $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
 $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath | Select-Object -First 1
 if (-not $vs) { throw 'Install Visual Studio Build Tools with Desktop development with C++.' }
@@ -28,6 +25,14 @@ function Compile([string]$Compiler, [string[]]$Arguments) {
 }
 
 try {
+    if ($InputHelper) {
+        $helper = (Resolve-Path -LiteralPath $InputHelper).Path
+    } else {
+        $helper = Join-Path $stage 'input-helper'
+        & (Join-Path $root 'installer\Build-InputHelper.ps1') -Output $helper
+    }
+    $dsCore = Join-Path $helper 'DsCore.dll'
+    if (-not (Test-Path -LiteralPath $dsCore -PathType Leaf)) { throw 'InputHelper must contain DsCore.dll.' }
     foreach ($file in 'tc5-home.xaml','tc5-menu.xaml','tc5-menu.ps1','tc5-settings.ps1','tc5-local-coop.ps1','tc5-pause.ps1','openssl.cnf','README.md') {
         Copy-Item -LiteralPath (Join-Path $root $file) -Destination $payload
     }
@@ -57,7 +62,11 @@ try {
     $setup = Join-Path $Output 'Time-Crisis-5-Launcher-Setup.exe'
     Compile $csc @('/nologo','/target:winexe','/platform:x64','/optimize+',"/out:$setup",
         '/reference:System.IO.Compression.dll','/reference:System.IO.Compression.FileSystem.dll',
-        "/resource:$zip,LauncherPayload","$root\installer\Setup.cs")
+        "/resource:$zip,LauncherPayload",
+        "/resource:$root\installer\Build-InputHelper.ps1,InputHelperBuildScript",
+        "/resource:$root\installer\input-helper-edits.json,InputHelperEdits",
+        "/resource:$root\Input\TC5CursorResponse.cs,InputHelperCursorResponse",
+        "$root\installer\Setup.cs")
     $hash = (Get-FileHash -LiteralPath $setup).Hash.ToLowerInvariant()
     "$hash  $([IO.Path]::GetFileName($setup))" | Set-Content -LiteralPath (Join-Path $Output 'SHA256SUMS.txt') -Encoding ascii
 } finally {
