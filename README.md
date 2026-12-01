@@ -8,6 +8,8 @@ The launcher and compatibility module run the existing 64-bit Windows version of
 2. Select your existing game folder containing `TC5` and `Data`, then click **Install**. Setup checks the game version and automatically downloads and prepares the input helper. This step requires an internet connection.
 3. Open **Play Time Crisis 5.exe** in the game folder. Setup backs up any launcher files it replaces in `Backups`.
 
+[v1.0.3](https://github.com/davidptrssvea/Time-Crisis-5-recomp/releases/tag/v1.0.3) fixes the “Access to the path is denied” launch error caused by read-only configuration files.
+
 Find release notes, source archives, and SHA-256 checksums on the [latest release page](https://github.com/davidptrssvea/Time-Crisis-5-recomp/releases/latest).
 
 ## Features
