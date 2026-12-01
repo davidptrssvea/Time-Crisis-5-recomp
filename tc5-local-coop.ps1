@@ -80,7 +80,7 @@ function Assert-TC5LocalProfiles($Players, [switch]$ForLaunch) {
 
 function Start-TC5InputRouter([IntPtr[]]$Windows, [object[]]$Profiles, [string]$ProfileFile, [string]$ErrorPath) {
     $routerPath = Join-Path $script:TC5Root 'Input\TC5LocalInput.exe'
-    [IO.File]::Delete($ErrorPath)
+    Remove-TC5GeneratedFile $ErrorPath
     Write-TC5File $ProfileFile ([Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -InputObject $Profiles -Depth 4)))
     $start = [Diagnostics.ProcessStartInfo]::new($routerPath)
     $start.UseShellExecute = $false
@@ -132,10 +132,10 @@ function Start-TC5LocalGame($Settings, $LauncherWindow) {
 
         $logDir = Split-Path -Parent $script:TC5LogPath
         [void][IO.Directory]::CreateDirectory($logDir)
-        [IO.File]::WriteAllText($script:TC5LogPath, '')
+        Write-TC5File $script:TC5LogPath ([byte[]]@())
         $logReady = $true
         $routerError = Join-Path $logDir 'latest-local-input-error.log'
-        [IO.File]::Delete($routerError)
+        Remove-TC5GeneratedFile $routerError
         $localRoot = Join-Path $script:TC5Root 'LocalCoop'
         $profileFile = Join-Path $localRoot 'session-input.json'
         $windows = @()
@@ -160,7 +160,7 @@ function Start-TC5LocalGame($Settings, $LauncherWindow) {
             $start.EnvironmentVariables['TC5_HARD_MODE'] = if ($Settings.HardMode) { '1' } else { '0' }
             $start.EnvironmentVariables['TC5_ARCADE_DIFFICULTY'] = [string]([Array]::IndexOf($script:TC5Choices.Difficulty, $Settings.Difficulty) - 1)
             $start.EnvironmentVariables['TC5_HARD_MODE_LOG'] = Join-Path $logDir "latest-hard-mode-p$side.log"
-            [IO.File]::Delete($start.EnvironmentVariables['TC5_HARD_MODE_LOG'])
+            Remove-TC5GeneratedFile $start.EnvironmentVariables['TC5_HARD_MODE_LOG']
             $game = [Diagnostics.Process]::Start($start)
             if (-not $game) { throw "Windows did not start Player $side." }
             $games.Add($game)
@@ -215,7 +215,7 @@ function Start-TC5LocalGame($Settings, $LauncherWindow) {
                 if (-not $router.WaitForExit(1500)) { $router.Kill(); $router.WaitForExit() }
                 $router.Dispose()
             }
-            if ($profileFile) { [IO.File]::Delete($profileFile) }
+            if ($profileFile) { Remove-TC5GeneratedFile $profileFile }
         } finally { Exit-TC5Session $gate }
     }
     if ($restart) { Start-TC5Game (Get-TC5Settings) }

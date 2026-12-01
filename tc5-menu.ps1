@@ -13,7 +13,7 @@ function Show-TC5Error($errorRecord) {
     try {
         [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($logPath))
         $logText = "{0:o}`r`n{1}`r`n{2}" -f (Get-Date), $errorRecord, $errorRecord.ScriptStackTrace
-        [IO.File]::WriteAllText($logPath, $logText)
+        Write-TC5File $logPath ([Text.Encoding]::UTF8.GetBytes($logText))
         $details += "`r`n`r`nLog: $logPath"
     } catch {
         $details += "`r`n`r`nCould not write the error log. $($_.Exception.Message)"
@@ -714,6 +714,8 @@ function Initialize-TC5SettingsView {
         try {
             Assert-TC5NotRunning
             $inputDir = Join-Path $PSScriptRoot 'Input'
+            $inputConfig = [IO.FileInfo]::new((Join-Path $inputDir 'config.ini'))
+            if ($inputConfig.Exists -and $inputConfig.IsReadOnly) { $inputConfig.IsReadOnly = $false }
             Start-Process -FilePath (Join-Path $inputDir 'DemulShooter_GUI.exe') -WorkingDirectory $inputDir | Out-Null
         } catch { Show-TC5Error $_ }
     })

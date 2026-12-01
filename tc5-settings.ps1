@@ -286,17 +286,37 @@ function Get-TC5Settings {
 }
 
 function Write-TC5File([string]$Path, [byte[]]$Bytes) {
-    $exists = [IO.File]::Exists($Path)
-    if ($exists -and [Convert]::ToBase64String([IO.File]::ReadAllBytes($Path)) -ceq
-                 [Convert]::ToBase64String($Bytes)) { return }
+    $target = [IO.FileInfo]::new($Path)
     $temp = "$Path.$([Guid]::NewGuid().ToString('N')).tmp"
+    $clearedReadOnly = $false
     try {
-        [IO.File]::WriteAllBytes($temp, $Bytes)
+        $exists = $target.Exists
+        $unchanged = $exists -and [Convert]::ToBase64String([IO.File]::ReadAllBytes($Path)) -ceq
+                     [Convert]::ToBase64String($Bytes)
+        if (-not $unchanged) { [IO.File]::WriteAllBytes($temp, $Bytes) }
+        if ($exists -and $target.IsReadOnly) {
+            $target.IsReadOnly = $false
+            $clearedReadOnly = $true
+        }
+        if ($unchanged) { return }
         if ($exists) { [IO.File]::Replace($temp, $Path, [NullString]::Value) }
         else { [IO.File]::Move($temp, $Path) }
+    } catch {
+        if ($clearedReadOnly -and [IO.File]::Exists($Path)) {
+            try { $target.IsReadOnly = $true } catch {}
+        }
+        $cause = $_.Exception.GetBaseException()
+        if ($cause -is [UnauthorizedAccessException]) {
+            throw [IO.IOException]::new("Time Crisis 5 could not write '$Path'. Check that your Windows account has write access to this file and its folder.", $cause)
+        }
+        throw
     } finally {
-        [IO.File]::Delete($temp)
+        if ([IO.File]::Exists($temp)) { [IO.File]::Delete($temp) }
     }
+}
+
+function Remove-TC5GeneratedFile([string]$Path) {
+    if ([IO.File]::Exists($Path)) { Remove-Item -LiteralPath $Path -Force -ErrorAction Stop }
 }
 
 function Get-TC5WindowMode($settings) {
@@ -765,11 +785,11 @@ function Start-TC5Game($settings = (Get-TC5Settings), $LauncherWindow) {
         Assert-TC5PauseBindings $settings
         $playerArgs = Get-TC5PlayerArguments $settings
         [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($script:TC5LogPath))
-        [IO.File]::WriteAllText($script:TC5LogPath, '')
-        [IO.File]::Delete((Join-Path $script:TC5Root 'Logs\latest-display.log'))
-        [IO.File]::Delete((Join-Path $script:TC5Root 'Logs\latest-input.log'))
+        Write-TC5File $script:TC5LogPath ([byte[]]@())
+        Remove-TC5GeneratedFile (Join-Path $script:TC5Root 'Logs\latest-display.log')
+        Remove-TC5GeneratedFile (Join-Path $script:TC5Root 'Logs\latest-input.log')
         $hardModeLog = Join-Path $script:TC5Root 'Logs\latest-hard-mode.log'
-        [IO.File]::Delete($hardModeLog)
+        Remove-TC5GeneratedFile $hardModeLog
         $logReady = $true
         $windowMode = Get-TC5WindowMode $settings
         $gamepad = $settings.AimMode -eq 'Gamepad'
@@ -956,7 +976,7 @@ function Start-TC5Game($settings = (Get-TC5Settings), $LauncherWindow) {
         }
         if ($helper) { $helper.Dispose() }
         if ($game) { $game.Dispose() }
-        if ($profileFile) { [IO.File]::Delete($profileFile) }
+        if ($profileFile) { Remove-TC5GeneratedFile $profileFile }
         Exit-TC5Session $gate
     }
     if ($restart) { Start-TC5Game (Get-TC5Settings) }

@@ -254,8 +254,17 @@ internal static class Setup
             if (File.Exists(target))
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(backup));
-                File.Replace(temp, target, backup, true);
+                var previous = new FileInfo(target);
+                bool wasReadOnly = previous.IsReadOnly;
+                if (wasReadOnly) previous.IsReadOnly = false;
+                try { File.Replace(temp, target, backup, true); }
+                catch
+                {
+                    if (wasReadOnly && File.Exists(target)) previous.IsReadOnly = true;
+                    throw;
+                }
                 installed.Add(new KeyValuePair<string, string>(target, backup));
+                if (wasReadOnly) new FileInfo(backup).IsReadOnly = true;
             }
             else
             {
