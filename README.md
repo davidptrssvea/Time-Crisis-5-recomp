@@ -1,157 +1,157 @@
-# Time Crisis 5 Launcher för Windows
+# Time Crisis 5 Launcher for Windows
 
-Startaren och kompatibilitetsmodulen kör den befintliga 64-bitars Windows-versionen av Time Crisis 5. Paketet är fritt från spelfiler, JConfig och TeknoParrot.
+The launcher and compatibility module run the existing 64-bit Windows version of Time Crisis 5. The package comes without game files, JConfig, or TeknoParrot.
 
 ## Installation
 
-1. Ladda ner och kör [Time-Crisis-5-Launcher-Setup.exe](https://github.com/davidptrssvea/Time-Crisis-5-recomp/releases/latest/download/Time-Crisis-5-Launcher-Setup.exe).
-2. Välj din befintliga spelmapp med mapparna `TC5` och `Data` och klicka på **Install**. Installeraren kontrollerar spelversionen och hämtar och förbereder inmatningshjälpen automatiskt. Det här steget behöver internet.
-3. Öppna **Play Time Crisis 5.exe** i spelmappen. Tidigare launcherfiler som ersätts får en säkerhetskopia under `Backups`.
+1. Download and run [Time-Crisis-5-Launcher-Setup.exe](https://github.com/davidptrssvea/Time-Crisis-5-recomp/releases/latest/download/Time-Crisis-5-Launcher-Setup.exe).
+2. Select your existing game folder containing `TC5` and `Data`, then click **Install**. Setup checks the game version and automatically downloads and prepares the input helper. This step requires an internet connection.
+3. Open **Play Time Crisis 5.exe** in the game folder. Setup backs up any launcher files it replaces in `Backups`.
 
-Versionsanteckningar, källkodsarkiv och SHA-256 finns på [releasesidan](https://github.com/davidptrssvea/Time-Crisis-5-recomp/releases/latest).
+Find release notes, source archives, and SHA-256 checksums on the [latest release page](https://github.com/davidptrssvea/Time-Crisis-5-recomp/releases/latest).
 
-## Funktioner
+## Features
 
-### Launcher och grafik
+### Launcher and graphics
 
-- **Settings** är integrerat i launchern. **Play Arcade** startar med sparade val och **Save & Play** sparar och startar direkt. En egen skärmbild från spelinstallationen kan användas som bakgrund via `LauncherAssets/stage-one.jpg`.
-- Fönsterläge och helskärm upp till **4K**. Kantlös helskärm med vektorsikte. Spelet tar fokus vid start.
-- Val för 3D-renderingsskala, VSync, anisotropisk filtrering upp till 16×, MSAA 2× eller 4×, skuggkvalitet, modell- och världsdetalj, SSAO, bloom och ljusstrålar, skärpedjup och rörelseoskärpa.
-- Kompatibilitetsfixar för svart 3D-bild i Stage 1, Direct3D 9-start i helskärm, siktning och val i arkadmenyerna samt avslut.
+- **Settings** is built into the launcher. **Play Arcade** starts the game with your saved settings, and **Save & Play** saves your changes and launches the game. Use a screenshot from your own installation as the launcher background by placing it at `LauncherAssets/stage-one.jpg`.
+- Windowed and fullscreen play at up to **4K**, with borderless fullscreen when using the vector crosshair. The game window takes focus at launch.
+- Adjust 3D render scale, VSync, anisotropic filtering up to 16×, MSAA 2× or 4×, shadow quality, world and model detail, SSAO, bloom and light shafts, depth of field, and motion blur.
+- Compatibility fixes for the black 3D scene in Stage 1, Direct3D 9 fullscreen startup, aiming and selecting options in the arcade menus, and exiting the game.
 
-### Styrning och sikte
+### Controls and aiming
 
-- Stöd för Windows-mus, Raw Input-ljuspistoler som Sinden och XInput-handkontroller. Anpassa tangent-, mus- och handkontrollbindningar. Justera muskänslighet och spakkänslighet.
-- Sikta med vänster spak, höger spak eller båda. Med standardbindningarna skjuter både **RT** och **LT** och **LB** och **RB** styr varsin pedal. Håll en pedal för att kliva ut ur skydd och släpp den för att ta skydd och ladda om.
-- Välj 4K-vektorsikte med valbar stil och storlek, spelets eget sikte eller avstängt sikte. **F8** växlar vektorsiktet.
-- Navigera i launcher, Settings och pausmeny med handkontroll. Det valda alternativet är tydligt markerat.
+- Use a Windows mouse, a Raw Input light gun such as Sinden, or an XInput controller. Remap keyboard, mouse, and controller buttons and adjust mouse or stick sensitivity.
+- Aim with the left stick, right stick, or both. By default, **RT** and **LT** both fire, while **LB** and **RB** operate the left and right pedals. Hold a pedal to step out of cover, then release it to take cover and reload.
+- Choose a 4K vector crosshair with adjustable style and size, the original game crosshair, or no crosshair. Press **F8** to toggle the vector crosshair.
+- Navigate the launcher, Settings, and the pause menu with a controller. The focused option is clearly highlighted.
 
-### Spellägen, svårighet och språk
+### Game modes, difficulty, and languages
 
-- **Solo Character** låter dig välja Luke O’Neil eller Marc Godart.
-- **Lokalt co-op** öppnar två spelfönster sida vid sida. Varje spelare har egen mus, ljuspistol eller handkontroll, egna bindningar, egen känslighet och ett färgkodat sikte. Identifiera en enhet genom att trycka på en knapp. En ljuspistol kan kalibreras mot hela skärmen eller det egna spelfönstret.
-- **LAN co-op** låter två datorer spela tillsammans som värd och gäst över det lokala nätverket.
-- **Free Play** ger start och fortsättningar utan krediter. Pedalerna kan starta spelet från titelskärmen. **Direct Start (cabinet)** startar spelet direkt med sparade val. **Settings.bat** öppnar Settings igen.
-- Arkadens fem svårighetsgrader från **Very Easy** till **Very Hard** samt **Arcade default**. Settings visar hur nivåerna påverkar chansen för röda skott och hastigheten på målsökande robotar. Tillvalet **Ultimate** kan kombineras med alla nivåer och låter gula skott riktade mot dig kosta ett liv när du är ute ur skydd.
-- Separata val för text och tal. Text finns på engelska, indonesiska, italienska, koreanska, portugisiska, ryska, spanska och thailändska. Tal finns på amerikansk engelska och japanska.
+- Use **Solo Character** to play as Luke O’Neil or Marc Godart.
+- **Local co-op** opens two game windows side by side. Each player has their own mouse, light gun, or controller, with separate bindings, sensitivity, and a color-coded crosshair. Identify an input device by pressing one of its buttons. Light guns can use either full-screen or per-window calibration.
+- **LAN co-op** lets two PCs play together as host and guest on the same local network.
+- **Free Play** lets you start and continue without credits. Either pedal can start the game from the title screen. **Direct Start (cabinet)** launches straight into the game using your saved settings. Run **Settings.bat** to reopen Settings.
+- Choose from five arcade difficulty levels from **Very Easy** to **Very Hard**, or use **Arcade default**. Settings shows how each level affects the chance of red shots and the speed of homing missiles. The **Ultimate** option works with any difficulty and lets yellow shots aimed at you cost a life while you are out of cover.
+- Choose text and voice languages separately. Text is available in English, Indonesian, Italian, Korean, Portuguese, Russian, Spanish, and Thai. Voice audio is available in US English and Japanese.
 
-### Pausmeny
+### Pause menu
 
-- Öppna menyn med **Esc**, **Menu / Start** eller en egen vald knapp. **Resume**, **Settings** och **Quit game** ligger direkt över spelfönstret.
-- Spelet står still i pausmenyn och i Settings i solo och lokalt co-op. I ett länkat LAN-spel fortsätter arkadsessionen. **Resume** fortsätter rundan och lämnar tillbaka fokus till spelet. **Save** sparar ändringar till nästa start och **Save & Restart** startar om från titeln med de nya valen.
+- Open the overlay with **Esc**, **Menu / Start**, or a button of your choice. **Resume**, **Settings**, and **Quit game** appear over the game window.
+- Solo and local co-op pause while either the menu or Settings is open. Linked LAN sessions keep running. **Resume** continues the game and restores focus. **Save** saves changes for the next launch, and **Save & Restart** returns to the title screen with the new settings.
 
-## Spelguide
+## Player guide
 
-### Pausknappar och inställningar
+### Pause controls and settings
 
-Tryck **Esc** på tangentbordet eller **Menu / Start** på en ansluten handkontroll. Ändra båda valen i **Game & System**. I pausmenyn kan du fortsätta, öppna **Settings** eller avsluta spelet. **Save** sparar till nästa start. **Save & Restart** sparar och startar om spelet från titeln. I ett länkat LAN-spel fortsätter arkadsessionen medan menyn är öppen.
+Press **Esc** on the keyboard or **Menu / Start** on a connected controller. Both bindings can be changed under **Game & System**. The pause menu lets you resume, open **Settings**, or quit the game. **Save** saves changes for the next launch. **Save & Restart** restarts the game from the title screen. A linked LAN session keeps running while the menu is open.
 
-### Spela
+### Playing the game
 
-Dubbelklicka på **Play Time Crisis 5.exe**. På startsidan väljer du **Play Arcade** för att spela med sparade val. Öppna **Settings** i launchern för att ändra grafik, styrning, spelläge och språk. **Back** tar dig till startsidan. **Save** tillämpar ändringarna och **Save & Play** sparar och startar spelet direkt. **Settings.bat** öppnar launchern på Settings-sidan. Startargumentet `--no-launcher` startar spelet direkt.
+Double-click **Play Time Crisis 5.exe**. On the home screen, choose **Play Arcade** to play with your saved settings. Open **Settings** in the launcher to change graphics, controls, game mode, and language. **Back** returns to the home screen. **Save** applies your changes and **Save & Play** saves them and starts the game. **Settings.bat** opens the launcher directly to Settings. The `--no-launcher` argument starts the game directly.
 
-I helskärm fyller det kantlösa läget skärmen när spelupplösningen matchar skärmen. För ett mindre fönster väljer du en lägre upplösning och stänger av helskärm. Inställningarna gäller från nästa spelstart. Under **Anti-Aliasing** väljer du mellan av, MSAA 2x och MSAA 4x.
+In borderless fullscreen, the game fills the screen when the game resolution matches your display resolution. For a smaller window, pick a lower resolution and turn off fullscreen. Display changes apply the next time you start the game. **Anti-Aliasing** offers Off, MSAA 2×, and MSAA 4×.
 
-### Kabinett
+### Cabinet setup
 
-I **Settings → Game & System** ger **Free Play** spelstart och fortsättningar utan krediter. På **Push Pedals to Start** startar valfri pedal. Utan Free Play behöver du kredit först. Standard för kredit är **Shift+T** eller **styrkorset upp** på handkontroll.
+Under **Settings → Game & System**, **Free Play** lets you start and continue without credits. When **Push Pedals to Start** appears, press either pedal to start. When Free Play is disabled, add a credit first. The default credit binding is **Shift+T** or **D-pad Up** on a controller.
 
-Med **Direct Start (cabinet)** öppnar **Play Time Crisis 5.exe** arkadspelet direkt med sparade val. **Settings.bat** eller `--settings` öppnar Settings för att ändra läget.
+With **Direct Start (cabinet)** enabled, **Play Time Crisis 5.exe** opens the arcade game directly using your saved settings. To change this setting, open **Settings.bat** or launch with `--settings`.
 
-### Svårighetsgrad
+### Difficulty
 
-Välj en av arkadens fem svårighetsgrader under **Difficulty**. **Arcade default** använder spelets egen inställning. Startaren visar hur den valda nivån skalar chansen för röda skott och hastigheten på målsökande robotar jämfört med Normal.
+Choose one of the arcade’s five levels under **Difficulty**. **Arcade default** uses the game’s own setting. The launcher shows how each level scales the chance of red shots and the speed of homing missiles relative to Normal.
 
-| Svårighet | Chans för röda skott | Hastighet för målsökande robotar |
+| Difficulty | Chance of red shots | Homing missile speed |
 | --- | ---: | ---: |
-| Very Easy | 0,5× | 0,8× |
-| Easy | 0,75× | 0,9× |
+| Very Easy | 0.5× | 0.8× |
+| Easy | 0.75× | 0.9× |
 | Normal | 1× | 1× |
-| Hard | 1,5× | 1,1× |
-| Very Hard | 2× | 1,2× |
+| Hard | 1.5× | 1.1× |
+| Very Hard | 2× | 1.2× |
 
-Vissa skriptade attacker har egna regler för röda skott.
+Some scripted attacks use their own rules for red shots.
 
-Med **Ultimate** kan vanliga gula skott som riktas mot dig kosta ett liv när du kliver ut ur skydd. Valet kan kombineras med alla svårighetsgrader.
+With **Ultimate** enabled, standard yellow shots aimed at you can cost a life while you are out of cover. Ultimate works with any difficulty level.
 
-### Språk
+### Languages
 
-Under **Game & System** kan du välja **Text language** och **Voice language** oberoende av varandra. Textvalen är engelska, indonesiska, italienska, koreanska, portugisiska, ryska, spanska och thailändska. Tal finns på amerikansk engelska och japanska. Valen gäller från nästa spelstart.
+Under **Game & System**, choose **Text language** and **Voice language** independently. Text options are English, Indonesian, Italian, Korean, Portuguese, Russian, Spanish, and Thai. Voice audio is available in US English and Japanese. Changes apply the next time you start the game.
 
-### Kontroller
+### Keyboard, mouse, and light gun
 
-Under **Key Bindings** kan du tilldela egna tangenter och musknappar. Tabellen visar standardvalen. Håll nere en pedal för att gå ut ur skydd. När du släpper den går spelaren i skydd och pistolen laddar om.
+Use **Key Bindings** to remap keys and mouse buttons. Hold either pedal to step out of cover. Release it to take cover and reload.
 
-| Funktion | Kontroll |
+| Action | Default control |
 | --- | --- |
-| Sikta och skjuta | Musrörelse och vänster musknapp |
-| Vänster och höger pedal | T och Y |
-| Byt vapen | O |
-| Lägg till kredit | Skift+T |
-| Växla vektorsiktet | F8 |
-| Växla spelets eget sikte | Skift+H |
-| Pausmeny | Esc |
-| Avsluta | Ctrl+Q, Alt+F4 eller pausmenyn |
+| Aim and fire | Move the mouse and press the left mouse button |
+| Left and right pedals | T and Y |
+| Change weapon | O |
+| Add credit | Shift+T |
+| Toggle vector crosshair | F8 |
+| Toggle original game crosshair | Shift+H |
+| Pause menu | Esc |
+| Quit | Ctrl+Q, Alt+F4, or the pause menu |
 
-Vanliga möss använder **Windows mouse**. För en ljuspistol som behöver en egen enhetsprofil väljer du **Raw input device**, öppnar **Configure aim device** och väljer enheten för P1. Startaren väljer spelarsida i Windows-motorn. Spelmotorn hanterar sina egna sparfiler.
+For a standard mouse, select **Windows mouse**. For a light gun that needs its own device profile, select **Raw input device**, open **Configure aim device**, and assign the device to P1. The launcher sets the player side in the Windows game engine. The game engine manages its own save files.
 
-Med **Mouse sensitivity** kan du ställa siktets respons mellan 50 och 200 procent per dator. Vid 100 procent följer siktet Windows-pekaren. Högre värden ger snabbare siktning nära mitten, lägre värden ger finare rörelser. Du kan fortfarande sikta ända ut till skärmkanterna.
+**Mouse sensitivity** can be set between 50 and 200 percent per PC. At 100 percent, the crosshair follows the Windows pointer. Higher values move the crosshair faster near the center, while lower values give you finer control. You can still aim all the way to the edges of the screen.
 
-### Handkontroll
+### Controller
 
-Välj **Settings → Aim & Controls → Aim input → Gamepad (XInput)** i solo eller LAN. Xbox-handkontroller och andra kontroller som Windows rapporterar via XInput kan användas. I lokal co-op väljer du handkontrollen som **Aim device** för den spelare som ska använda den. Varje spelare har egna knappval och kan välja vänster eller höger styrspak samt känslighet.
+Choose **Settings → Aim & Controls → Aim input → Gamepad (XInput)** for solo or LAN play. Xbox controllers and other controllers that Windows exposes through XInput are supported. In local co-op, select the controller as the **Aim device** for the relevant player. Each player can customize button bindings, stick choice, and sensitivity.
 
-| Funktion | Standard |
+| Action | Default control |
 | --- | --- |
-| Sikta | Båda spakarna |
-| Skjut | RT eller LT |
-| Vänster och höger pedal | LB och RB |
-| Byt vapen / hoppa över | X |
-| Lägg till kredit | Styrkorset upp |
-| Pausmeny | Menu / Start |
-| Växla vektorsikte | Håll Y |
-| Avsluta | View / Back |
+| Aim | Both sticks |
+| Fire | RT or LT |
+| Left and right pedals | LB and RB |
+| Change weapon / skip | X |
+| Add credit | D-pad Up |
+| Pause menu | Menu / Start |
+| Toggle vector crosshair | Hold Y |
+| Quit | View / Back |
 
-I startaren och pausmenyn navigerar du med styrkorset eller vänster spak. Tryck **A** för att välja och **B** för att gå tillbaka. I **Settings** byter **LB/RB** flik. Vänster och höger ändrar värdet för listor och reglage. När arkadspelets demo visas lägger du till kredit med styrkorset upp och startar med en pedal när titelskärmen ber om det. Sikta och välj med RT eller LT. Rör någon av spakarna för att visa vektorsiktet igen. Släpp pedalen för att gå i skydd och ladda om.
+Use the D-pad or left stick to navigate the launcher and pause menu. Press **A** to select and **B** to go back. In **Settings**, use **LB/RB** to switch tabs and left or right to adjust lists and sliders. During the arcade demo, press D-pad Up to add a credit, then press either pedal when prompted on the title screen. Aim and select with RT or LT. Move either stick to show the vector crosshair again. Release the pedal to take cover and reload.
 
-### Två spelare över LAN
+### Two players over LAN
 
-1. På den första datorn väljer du **Game & System → Game mode → LAN co-op — Host (Player 1)** och startar spelet.
-2. På den andra datorn väljer du **LAN co-op — Join (Player 2)**, skriver in den första datorns lokala IPv4-adress och startar spelet.
-3. Lägg till krediter på båda datorerna och välj **2-player co-op** i spelet.
+1. On the first PC, select **Game & System → Game mode → LAN co-op — Host (Player 1)** and start the game.
+2. On the second PC, select **LAN co-op — Join (Player 2)**, enter the first PC’s local IPv4 address, and start the game.
+3. Add credits on both PCs and choose **2-Player Co-op** in the game.
 
-Värddatorn tar emot länken på TCP-port 3742. Varje dator använder sina egna inställningar för styrning och muskänslighet.
+The host accepts the connection on TCP port 3742. Each PC uses its own control and mouse sensitivity settings.
 
-### Två spelare på samma dator
+### Two players on the same PC
 
-1. Välj **Game & System → Game mode → Local co-op**.
-2. Under **Aim & Controls** väljer du **Player 1 (left)** och **Player 2 (right)** i tur och ordning. Tilldela en egen mus, ljuspistol eller handkontroll, välj känslighet och anpassa bindningarna. **Identify by button press** väljer enheten vars knapp du trycker på.
-3. Välj **Save & Play**. Fönstren öppnas bredvid varandra på huvudskärmen. Lägg in kredit och välj **2-Player Co-op** på båda sidor.
+1. Select **Game & System → Game mode → Local co-op**.
+2. Under **Aim & Controls**, configure **Player 1 (left)** and **Player 2 (right)** in turn. Assign each player a mouse, light gun, or controller and customize their sensitivity and bindings. **Identify by button press** selects the device whose button you press.
+3. Choose **Save & Play**. The windows open side by side on the primary display. Add a credit and select **2-Player Co-op** on both sides.
 
-Som standard använder spelare 1 **T/Y** för pedalerna och **Skift+T** för kredit. Spelare 2 använder **J/L** och **P**. Båda kan använda samma knapp på varsin mus, eller olika tangenter på samma tangentbord.
+By default, Player 1 uses **T/Y** for the pedals and **Shift+T** for credit. Player 2 uses **J/L** and **P**. Both players can use the same button on separate mice or different keys on a shared keyboard.
 
-Ljuspistoler med absolut position kan använda sin kalibrering mot hela skärmen. Markera **Light gun is calibrated to its own game window** om enheten redan är kalibrerad separat mot det egna spelfönstret. Spelare 1 har ett rött sikte och spelare 2 ett cyanblått sikte. Avsluta från ett spelfönster för att stänga båda.
+Absolute-position light guns can use full-screen calibration. Enable **Light gun is calibrated to its own game window** if the device has already been calibrated for that window. Player 1 has a red crosshair and Player 2 has a cyan crosshair. Quit from either game window to close both.
 
-Startaren kör den befintliga Windows-versionen med en portabel Time Crisis 5-version av [DemulShooter v17.10](https://github.com/argonlefou/DemulShooter/releases/tag/v17.10) för siktet. Vid problem visar `Logs/latest-run.log` vad som startade. `Logs/latest-input.log` bekräftar att inmatningen anslöt till spelet. `Logs/latest-display.log` visar spelfönstrets storlek om vektorsiktet är valt.
+The launcher uses a portable Time Crisis 5 variant of [DemulShooter v17.10](https://github.com/argonlefou/DemulShooter/releases/tag/v17.10) for aiming. If something goes wrong, `Logs/latest-run.log` shows which processes launched. `Logs/latest-input.log` records whether the input helper connected to the game. When the vector crosshair is enabled, `Logs/latest-display.log` records the size of the game window.
 
-## Inmatningshjälpen
+## Input helper
 
-Installeraren hämtar källkoden till [DemulShooter v17.10](https://github.com/argonlefou/DemulShooter/releases/tag/v17.10), verifierar dess SHA-256 och bygger Time Crisis 5-varianten lokalt med Windows inbyggda .NET Framework-verktyg. Vid fel finns byggloggen under `Logs/latest-setup.log`.
+Setup downloads the source code for [DemulShooter v17.10](https://github.com/argonlefou/DemulShooter/releases/tag/v17.10), verifies its SHA-256 checksum, and builds the Time Crisis 5 variant locally using the .NET Framework tools included with Windows. If setup fails, check `Logs/latest-setup.log`.
 
-För ett separat utvecklingsbygge kan du köra samma skript från källkodsmappen i PowerShell:
+For a separate development build, run the same script from the source directory in PowerShell.
 
 ```powershell
 .\installer\Build-InputHelper.ps1 -Output "C:\TC5-Input"
 ```
 
-Byggskriptet hämtar och verifierar publicerad källkod, gör Time Crisis 5-anpassningarna lokalt och sparar inmatningshjälpen i den valda mappen. Du kan också peka på den publicerade källkods-ZIP:en med `-SourceZip`.
+The script downloads and verifies the published source, applies the Time Crisis 5 changes locally, and writes the input helper to the selected folder. Use `-SourceZip` to supply a local copy of the published source ZIP.
 
-## Bygga installeraren
+## Build the installer
 
-Visual Studio Build Tools behöver arbetsbelastningen **Desktop development with C++**. Byggskriptet förbereder inmatningshjälpen automatiskt:
+Install Visual Studio Build Tools with **Desktop development with C++**. The build script prepares the input helper automatically.
 
 ```powershell
 .\Build.ps1 -Output ".\dist"
 ```
 
-Ange `-InputHelper "C:\TC5-Input"` för att använda ett befintligt utvecklingsbygge av inmatningshjälpen. Bygget skapar installeraren och dess SHA-256. Publicerade versioner finns under [Releases](https://github.com/davidptrssvea/Time-Crisis-5-recomp/releases).
+Use `-InputHelper "C:\TC5-Input"` to reuse an existing development build of the input helper. The build produces the installer and its SHA-256 checksum. Published versions are available under [Releases](https://github.com/davidptrssvea/Time-Crisis-5-recomp/releases).
