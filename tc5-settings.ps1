@@ -1,0 +1,966 @@
+﻿# Launcher settings and runtime for the existing Windows game.
+$script:TC5Root = $PSScriptRoot
+$script:TC5GamePath = Join-Path $script:TC5Root 'TC5\Binaries\Win64\TimeCrisisGame-Win64-Shipping.exe'
+$script:TC5LogPath = Join-Path $script:TC5Root 'Logs\latest-run.log'
+$script:TC5GameHash = 'B2AC73E07C4A731EB50F4B09AA65269FF2642A3167FEC0455FCFD7EC46BBF173'
+$script:TC5Choices = @{
+    RenderScale = @(75, 85, 100)
+    Antialiasing = @('Off', 'MSAA2', 'MSAA4')
+    Anisotropy = @(1, 2, 4, 8, 16)
+    ShadowQuality = @('Off', 'Medium', 'High', 'Ultra')
+    DetailLevel = @('Low', 'Medium', 'High', 'Ultra')
+    AimMode = @('Cursor', 'RawDevice', 'Gamepad')
+    GameMode = @('Solo', 'LocalCoop', 'LanHost', 'LanJoin')
+    CrosshairMode = @('Off', 'Native', 'HD4K')
+    CrosshairStyle = @('TacticalRed', 'ArcadeCyan', 'NeonGreen', 'WhiteDot')
+    CrosshairSize = @('Small', 'Medium', 'Large')
+    PlayerSide = @(1, 2)
+    Difficulty = @('Arcade', 'VeryEasy', 'Easy', 'Normal', 'Hard', 'VeryHard')
+    TextLanguage = @('INT', 'IND', 'ITA', 'KOR', 'POR', 'RUS', 'ESN', 'THA')
+    VoiceLanguage = @('English(US)', 'Japanese')
+}
+
+$script:TC5PauseKeys = [ordered]@{ Escape = 27; Pause = 19; F9 = 120; F10 = 121; F12 = 123 }
+
+$script:TC5Actions = [ordered]@{
+    Fire       = @{ Default = 'LeftMouseButton'; Command = 'Fire'; Hold = $true }
+    # The standalone shim routes this reserved exec to the title credit gate.
+    LeftPedal  = @{ Default = 'T'; Command = 'DebugToggleOnline | StartPedalL | OnRelease StopPedalL'; Hold = $true }
+    RightPedal = @{ Default = 'Y'; Command = 'DebugToggleOnline | StartPedalR | OnRelease StopPedalR'; Hold = $true }
+    Weapon     = @{ Default = 'O'; Command = 'NextWeapon' }
+    Credit     = @{ Default = 'Shift+T'; Command = 'DebugAddCredit' }
+    Crosshair  = @{ Default = 'Shift+H'; Command = 'ToggleCrosshair' }
+    Quit       = @{ Default = 'Ctrl+Q'; Command = 'quit' }
+}
+
+$script:TC5GamepadButtons = [ordered]@{
+    A = 'A'; B = 'B'; X = 'X'; Y = 'Y'
+    LeftShoulder = 'LB'; RightShoulder = 'RB'; LeftTrigger = 'LT'; RightTrigger = 'RT'
+    DPadUp = 'D-pad Up'; DPadDown = 'D-pad Down'; DPadLeft = 'D-pad Left'; DPadRight = 'D-pad Right'
+    LeftStick = 'Left stick click'; RightStick = 'Right stick click'; Menu = 'Menu / Start'; View = 'View / Back'
+}
+
+function Get-TC5DefaultGamepad {
+    [ordered]@{
+        DevicePath = 'XInput:0'
+        Sensitivity = 100
+        GamepadStick = 'Both'
+        PauseBindingVersion = 1
+        GamepadBindings = [ordered]@{
+            Fire = 'BothTriggers'; LeftPedal = 'LeftShoulder'; RightPedal = 'RightShoulder'; Weapon = 'X'
+            Credit = 'DPadUp'; Crosshair = 'Y'; Quit = 'View'
+        }
+    }
+}
+
+function Get-TC5PadBindingConflict($Bindings, [string]$Action, [string]$Button) {
+    foreach ($other in $Bindings.Keys) {
+        if ($other -eq $Action) { continue }
+        $assigned = $Bindings[$other]
+        if ($assigned -eq $Button -or
+            ($Button -eq 'BothTriggers' -and $assigned -in 'LeftTrigger','RightTrigger') -or
+            ($assigned -eq 'BothTriggers' -and $Button -in 'LeftTrigger','RightTrigger')) {
+            return $other
+        }
+    }
+}
+
+function Update-TC5LoadedGamepad($Profile, $Saved) {
+    if ($Saved -isnot [PSCustomObject]) { return }
+    $hasNewStickSetting = $Saved.GamepadStick -cin 'Both','Left','Right'
+    if ($hasNewStickSetting) { $Profile.GamepadStick = $Saved.GamepadStick }
+    elseif ($Saved.GamepadLeftStick -eq $true) { $Profile.GamepadStick = 'Left' }
+    $sensitivity = 0
+    if ([int]::TryParse([string]$Saved.Sensitivity, [ref]$sensitivity) -and $sensitivity -ge 50 -and $sensitivity -le 200) {
+        $Profile.Sensitivity = $sensitivity
+    }
+    if ($Saved.GamepadBindings -isnot [PSCustomObject]) { return }
+    $bindings = [ordered]@{}
+    foreach ($action in $script:TC5Actions.Keys) {
+        $button = $Saved.GamepadBindings.PSObject.Properties[$action].Value
+        if ($action -eq 'Credit' -and $button -eq 'Menu' -and -not $Saved.PSObject.Properties['PauseBindingVersion']) {
+            $button = @('DPadUp','DPadDown','DPadLeft','DPadRight','A','B') | Where-Object {
+                $_ -notin @($Saved.GamepadBindings.PSObject.Properties | Where-Object Name -ne 'Credit' | ForEach-Object Value)
+            } | Select-Object -First 1
+        }
+        $valid = $button -cin $script:TC5GamepadButtons.Keys -or ($action -eq 'Fire' -and $button -ceq 'BothTriggers')
+        $bindings[$action] = if ($valid) { $button } else { $Profile.GamepadBindings[$action] }
+    }
+    if (-not $hasNewStickSetting -and $bindings.Fire -eq 'RightTrigger' -and
+        -not (Get-TC5PadBindingConflict $bindings 'Fire' 'BothTriggers')) { $bindings.Fire = 'BothTriggers' }
+    foreach ($action in $bindings.Keys) {
+        if (Get-TC5PadBindingConflict $bindings $action $bindings[$action]) { return }
+    }
+    $Profile.GamepadBindings = $bindings
+    $Profile.PauseBindingVersion = 1
+}
+
+function Assert-TC5GamepadProfile($Profile) {
+    if ($Profile.DevicePath -cnotmatch '^XInput:[0-3]$') { throw 'Choose an XInput gamepad in Settings.' }
+    $bindings = $Profile.GamepadBindings
+    if (-not $bindings -or @($bindings.Values | Sort-Object -Unique).Count -ne $script:TC5Actions.Count) {
+        throw 'Assign a different gamepad button to each action.'
+    }
+    foreach ($action in $script:TC5Actions.Keys) {
+        $button = $bindings[$action]
+        $valid = $button -cin $script:TC5GamepadButtons.Keys -or ($action -eq 'Fire' -and $button -ceq 'BothTriggers')
+        if (-not $valid) { throw "Invalid gamepad button for $action." }
+        if (Get-TC5PadBindingConflict $bindings $action $button) { throw 'Assign a different gamepad button to each action.' }
+    }
+}
+
+function Get-TC5RoutedBindings {
+    [ordered]@{
+        Fire = 'LeftMouseButton'; LeftPedal = 'T'; RightPedal = 'Y'; Weapon = 'O'
+        Credit = 'B'; Crosshair = 'H'; Quit = 'Q'
+    }
+}
+
+function Get-TC5DefaultBindings {
+    $bindings = [ordered]@{}
+    foreach ($action in $script:TC5Actions.Keys) {
+        $bindings[$action] = $script:TC5Actions[$action].Default
+    }
+    return $bindings
+}
+
+function Get-TC5LocalDefaults([string]$Player) {
+    $bindings = Get-TC5DefaultBindings
+    if ($Player -eq 'P2') {
+        $bindings.LeftPedal = 'J'
+        $bindings.RightPedal = 'L'
+        $bindings.Weapon = 'I'
+        $bindings.Credit = 'P'
+        $bindings.Crosshair = 'Shift+K'
+        $bindings.Quit = 'Ctrl+W'
+    }
+    $profile = Get-TC5DefaultGamepad
+    $profile.DevicePath = ''
+    $profile.AbsoluteToWindow = $false
+    $profile.Bindings = $bindings
+    return $profile
+}
+
+function Update-TC5LoadedBindings($Default, $Saved) {
+    if ($Saved -isnot [PSCustomObject]) { return $Default }
+    $loaded = [ordered]@{}
+    foreach ($action in $script:TC5Actions.Keys) {
+        $key = $Saved.PSObject.Properties[$action].Value
+        $loaded[$action] = if ($key -is [string] -and (Test-TC5Binding $action $key)) { $key } else { $Default[$action] }
+    }
+    if (@($loaded.Values | Sort-Object -Unique).Count -eq $loaded.Count) { return $loaded }
+    return $Default
+}
+
+function Test-TC5Binding([string]$Action, [string]$Binding) {
+    if (-not $script:TC5Actions.Contains($Action) -or $Binding -match '(?:^|\+)F8$') { return $false }
+    $keys = '[A-Z]|F(?:[1-9]|1[0-2])|(?:NumPad)?(?:Zero|One|Two|Three|Four|Five|Six|Seven|Eight|Nine)|Enter|SpaceBar|BackSpace|Tab|Up|Down|Left|Right|Insert|Delete|Home|End|PageUp|PageDown|LeftMouseButton|RightMouseButton|MiddleMouseButton|ThumbMouseButton2?'
+    $modifiers = if ($script:TC5Actions[$Action].Hold) { '' } else { '(?:Ctrl\+)?(?:Alt\+)?(?:Shift\+)?' }
+    return ($Binding -cmatch ('^' + $modifiers + '(?:' + $keys + ')$'))
+}
+
+function Get-TC5ConfigFile {
+    Join-Path $script:TC5Root 'tc5-config.json'
+}
+
+function Get-TC5CoopAddress([string]$Text) {
+    $address = $null
+    $Text = $Text.Trim()
+    if ($Text -match '^(?:[0-9]{1,3}\.){3}[0-9]{1,3}$' -and
+        [Net.IPAddress]::TryParse($Text, [ref]$address) -and $address.ToString() -ceq $Text) {
+        $firstOctet = $address.GetAddressBytes()[0]
+        if ($firstOctet -gt 0 -and $firstOctet -lt 224) { return $Text }
+    }
+    return ''
+}
+
+function Get-TC5PlayerArguments($settings) {
+    switch ($settings.GameMode) {
+        'LanHost' { return '-playside=1 -NetCoopHost=1' }
+        'LanJoin' {
+            $address = Get-TC5CoopAddress $settings.CoopHostAddress
+            if (-not $address) { throw 'Enter the Player 1 IPv4 address in Game & System to join a LAN co-op game.' }
+            return "-playside=2 -NetCoopHost=$address"
+        }
+        default { return "-playside=$($settings.PlayerSide)" }
+    }
+}
+
+function Get-TC5Settings {
+    $settings = [ordered]@{
+        Resolution = '1920x1080'
+        Fullscreen = $true
+        VSync = $true
+        Anisotropy = 16
+        Antialiasing = 'Off'
+        Bindings = Get-TC5DefaultBindings
+        ShadowQuality = 'High'
+        DetailLevel = 'High'
+        RenderScale = 100
+        AmbientOcclusion = $true
+        Bloom = $true
+        DepthOfField = $true
+        MotionBlur = $false
+        AimMode = 'Cursor'
+        Gamepad = Get-TC5DefaultGamepad
+        MouseSensitivity = 100
+        CrosshairMode = 'HD4K'
+        CrosshairStyle = 'TacticalRed'
+        CrosshairSize = 'Medium'
+        PlayerSide = 1
+        GameMode = 'Solo'
+        CoopHostAddress = ''
+        LocalPlayers = [ordered]@{ P1 = Get-TC5LocalDefaults 'P1'; P2 = Get-TC5LocalDefaults 'P2' }
+        Difficulty = 'Arcade'
+        HardMode = $false
+        FreePlay = $false
+        DirectStart = $false
+        PauseKey = 'Escape'
+        PauseButton = 'Menu'
+        TextLanguage = 'INT'
+        VoiceLanguage = 'English(US)'
+    }
+    $path = Get-TC5ConfigFile
+    if (-not [IO.File]::Exists($path)) { return $settings }
+    try {
+        $saved = Get-Content -LiteralPath $path -Raw -Encoding UTF8 | ConvertFrom-Json -ErrorAction Stop
+    } catch {
+        throw "Invalid settings file: $path. $($_.Exception.Message)"
+    }
+    if ($null -eq $saved -or $saved -isnot [PSCustomObject]) {
+        throw "Invalid settings file: $path. Expected a JSON object."
+    }
+
+    foreach ($key in @($settings.Keys)) {
+        $value = $saved.PSObject.Properties[$key].Value
+        $default = $settings[$key]
+        if ($null -eq $value) { continue }
+        if ($key -eq 'Bindings') {
+            $settings.Bindings = Update-TC5LoadedBindings $default $value
+        } elseif ($key -eq 'Gamepad') {
+            if ($value.DevicePath -cmatch '^XInput:[0-3]$') { $default.DevicePath = $value.DevicePath }
+            Update-TC5LoadedGamepad $default $value
+        } elseif ($key -eq 'LocalPlayers') {
+            foreach ($player in 'P1', 'P2') {
+                $profile = $default[$player]
+                $savedProfile = $value.PSObject.Properties[$player].Value
+                if ($savedProfile -isnot [PSCustomObject]) { continue }
+                if ($savedProfile.DevicePath -is [string]) { $profile.DevicePath = $savedProfile.DevicePath }
+                if ($savedProfile.AbsoluteToWindow -is [bool]) { $profile.AbsoluteToWindow = $savedProfile.AbsoluteToWindow }
+                Update-TC5LoadedGamepad $profile $savedProfile
+                $profile.Bindings = Update-TC5LoadedBindings $profile.Bindings $savedProfile.Bindings
+            }
+        } elseif ($key -eq 'Resolution') {
+            if ($value -is [string] -and $value -match '^(?<width>[1-9][0-9]{2,3})x(?<height>[1-9][0-9]{2,3})$' -and
+                [int]$Matches.width -ge 640 -and [int]$Matches.height -ge 480) {
+                $settings[$key] = [string]$value
+            }
+        } elseif ($key -eq 'PauseKey') {
+            if ($value -cin $script:TC5PauseKeys.Keys) { $settings[$key] = $value }
+        } elseif ($key -eq 'PauseButton') {
+            if ($value -cin $script:TC5GamepadButtons.Keys) { $settings[$key] = $value }
+        } elseif ($key -eq 'MouseSensitivity') {
+            $parsed = 0
+            if ([int]::TryParse([string]$value, [ref]$parsed) -and $parsed -ge 50 -and $parsed -le 200) {
+                $settings[$key] = $parsed
+            }
+        } elseif ($key -eq 'CoopHostAddress') {
+            if ($value -is [string]) { $settings[$key] = Get-TC5CoopAddress $value }
+        } elseif ($default -is [bool]) {
+            $parsed = $false
+            if ([bool]::TryParse([string]$value, [ref]$parsed)) { $settings[$key] = $parsed }
+        } elseif ($script:TC5Choices[$key] -contains $value) {
+            $settings[$key] = if ($default -is [int]) { [int]$value } else {
+                $script:TC5Choices[$key] | Where-Object { $_ -eq $value } | Select-Object -First 1
+            }
+        }
+    }
+
+    if ($null -eq $saved.Anisotropy) {
+        switch ($saved.Quality) {
+            'Performance' { $settings.Anisotropy = 2 }
+            'Balanced' { $settings.Anisotropy = 8 }
+        }
+    }
+    return $settings
+}
+
+function Write-TC5File([string]$Path, [byte[]]$Bytes) {
+    $exists = [IO.File]::Exists($Path)
+    if ($exists -and [Convert]::ToBase64String([IO.File]::ReadAllBytes($Path)) -ceq
+                 [Convert]::ToBase64String($Bytes)) { return }
+    $temp = "$Path.$([Guid]::NewGuid().ToString('N')).tmp"
+    try {
+        [IO.File]::WriteAllBytes($temp, $Bytes)
+        if ($exists) { [IO.File]::Replace($temp, $Path, [NullString]::Value) }
+        else { [IO.File]::Move($temp, $Path) }
+    } finally {
+        [IO.File]::Delete($temp)
+    }
+}
+
+function Get-TC5WindowMode($settings) {
+    if (-not $settings.Fullscreen) { return 'Windowed' }
+    return 'Borderless'
+}
+
+function Enter-TC5Session {
+    $gate = [Threading.Mutex]::new($false, 'Local\TimeCrisis5.Desktop')
+    try {
+        try { $acquired = $gate.WaitOne(0) }
+        catch [Threading.AbandonedMutexException] { $acquired = $true }
+        if (-not $acquired) { throw 'Time Crisis 5 is already starting or running.' }
+        return $gate
+    } catch {
+        $gate.Dispose()
+        throw
+    }
+}
+
+function Exit-TC5Session($gate) {
+    $gate.ReleaseMutex()
+    $gate.Dispose()
+}
+
+function Assert-TC5NotRunning {
+    $running = Get-Process -Name 'TimeCrisisGame-Win64-Shipping', 'DemulShooterX64', 'DemulShooter_GUI', 'TC5LocalInput' -ErrorAction SilentlyContinue
+    if ($running) {
+        $running | ForEach-Object { $_.Dispose() }
+        throw 'Close the current game or DemulShooter session before continuing.'
+    }
+}
+
+function Update-IniSectionKeys {
+    param(
+        [string]$Content,
+        [string]$SectionName,
+        [System.Collections.Specialized.OrderedDictionary]$Keys
+    )
+
+    $lines = [System.Collections.Generic.List[string]]::new()
+    foreach ($line in ($Content -split "\r?\n")) {
+        $lines.Add($line)
+    }
+
+    $inSection = $false
+    $sectionEndIndex = $lines.Count
+    $foundKeys = @{}
+
+    for ($i = 0; $i -lt $lines.Count; $i++) {
+        $trimmed = $lines[$i].Trim()
+        if ($trimmed -match '^\[(.+)\]$') {
+            if ($inSection) {
+                $sectionEndIndex = $i
+                break
+            }
+            if ($matches[1] -eq $SectionName) {
+                $inSection = $true
+            }
+            continue
+        }
+
+        if ($inSection -and $trimmed -match '^([^=;\s]+)\s*=') {
+            $k = $matches[1]
+            if ($Keys.Contains($k)) {
+                $lines[$i] = "$k=$($Keys[$k])"
+                $foundKeys[$k] = $true
+            }
+        }
+    }
+
+    if ($inSection) {
+        $insertPos = $sectionEndIndex
+        while ($insertPos -gt 0 -and [string]::IsNullOrWhiteSpace($lines[$insertPos - 1])) {
+            $insertPos--
+        }
+        foreach ($k in $Keys.Keys) {
+            if (-not $foundKeys.ContainsKey($k)) {
+                $lines.Insert($insertPos, "$k=$($Keys[$k])")
+                $insertPos++
+            }
+        }
+    }
+
+    if (-not $inSection) {
+        throw "Missing [$SectionName] section."
+    }
+
+    return ($lines -join "`r`n")
+}
+
+function Set-TC5EngineSettings($settings, [string]$GameRoot = $script:TC5Root, [switch]$Portable) {
+    $width, $height = $settings.Resolution.Split('x')
+    $scaleF = [string]::Format([System.Globalization.CultureInfo]::InvariantCulture, "{0:F6}", [float]$settings.RenderScale)
+
+    $dynShadows = 'True'
+    $maxShadowRes = 1120
+    $wholeShadowRes = 1344
+    $shadowFilterBias = 0
+    $branchingPCF = 'False'
+    $hwShadowFilter = 'False'
+    switch ($settings.ShadowQuality) {
+        'Ultra'  { $maxShadowRes = 2048; $wholeShadowRes = 2048; $shadowFilterBias = 1 }
+        'Medium' { $maxShadowRes = 512;  $wholeShadowRes = 512;  $shadowFilterBias = -1 }
+        'Off'    { $dynShadows = 'False' }
+    }
+
+    $detailMode = 2
+    $drawDistScale = '1.0'
+    $skeletalLod = 0
+    $particleLod = 0
+    switch ($settings.DetailLevel) {
+        'Ultra'  { $detailMode = 2; $drawDistScale = '1.5' }
+        'Medium' { $detailMode = 1; $drawDistScale = '0.8'; $skeletalLod = 1; $particleLod = 1 }
+        'Low'    { $detailMode = 0; $drawDistScale = '0.6'; $skeletalLod = 2; $particleLod = 2 }
+    }
+
+    $samples = switch ($settings.Antialiasing) {
+        'MSAA2' { 2 }
+        'MSAA4' { 4 }
+        default { 1 }
+    }
+
+    $ueKeys = [ordered]@{
+        'ResX'                                   = $width
+        'ResY'                                   = $height
+        'Fullscreen'                             = if ((Get-TC5WindowMode $settings) -eq 'Fullscreen') { 'True' } else { 'False' }
+        'UseVsync'                               = if ($settings.VSync) { 'True' } else { 'False' }
+        'ScreenPercentage'                       = $scaleF
+        'UpscaleScreenPercentage'                = 'True'
+        'MaxAnisotropy'                          = [int]$settings.Anisotropy
+        'bAllowD3D9MSAA'                         = if ($samples -gt 1) { 'True' } else { 'False' }
+        'MaxMultiSamples'                        = $samples
+        'bAllowPostprocessMLAA'                  = 'False'
+        'DynamicShadows'                         = $dynShadows
+        'MaxShadowResolution'                    = $maxShadowRes
+        'MaxWholeSceneDominantShadowResolution'  = $wholeShadowRes
+        'ShadowFilterQualityBias'                = $shadowFilterBias
+        'bEnableBranchingPCFShadows'             = $branchingPCF
+        'bAllowHardwareShadowFiltering'          = $hwShadowFilter
+        'DetailMode'                             = $detailMode
+        'MaxDrawDistanceScale'                   = $drawDistScale
+        'SkeletalMeshLODBias'                    = $skeletalLod
+        'ParticleLODBias'                        = $particleLod
+        'AmbientOcclusion'                       = if ($settings.AmbientOcclusion) { 'True' } else { 'False' }
+        'Bloom'                                  = if ($settings.Bloom) { 'True' } else { 'False' }
+        'bAllowLightShafts'                      = if ($settings.Bloom) { 'True' } else { 'False' }
+        'DepthOfField'                           = if ($settings.DepthOfField) { 'True' } else { 'False' }
+        'MotionBlur'                             = if ($settings.MotionBlur) { 'True' } else { 'False' }
+    }
+
+
+    $iniPath = Join-Path $GameRoot 'TC5\TimeCrisisGame\Config\DefaultSystemSettings.ini'
+    $ini = Get-Item -LiteralPath $iniPath -ErrorAction Stop
+    $stamp = $ini.LastWriteTimeUtc
+    $original = [IO.File]::ReadAllText($iniPath)
+    $updated = Update-IniSectionKeys -Content $original -SectionName 'SystemSettings' -Keys $ueKeys
+    Write-TC5File $iniPath ([Text.Encoding]::ASCII.GetBytes($updated))
+    # UE3's -NOINI path expects the original version timestamp.
+    [IO.File]::SetLastWriteTimeUtc($iniPath, $stamp)
+    $userConfigRoot = if ($Portable) { Join-Path $GameRoot 'TC5\TimeCrisisGame\Config' } else {
+        Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'My Games\UnrealEngine3\TimeCrisisGame\Config'
+    }
+    $userConfig = Join-Path $userConfigRoot 'TimeCrisisSystemSettings.ini'
+    if ([IO.File]::Exists($userConfig)) {
+        # The shipping engine treats a UTF-8 BOM as part of the first section name.
+        # Decode byte for byte so unrelated INI content keeps its original encoding.
+        $encoding = [Text.Encoding]::GetEncoding(28591)
+        $bytes = [IO.File]::ReadAllBytes($userConfig)
+        $offset = 0
+        if ($bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF) {
+            $offset = 3
+        }
+        $original = $encoding.GetString($bytes, $offset, $bytes.Length - $offset)
+        $updated = Update-IniSectionKeys -Content $original -SectionName 'SystemSettings' -Keys $ueKeys
+        Write-TC5File $userConfig ($encoding.GetBytes($updated))
+    }
+    $windowKeys = [ordered]@{
+        'bBorderWindow' = if ((Get-TC5WindowMode $settings) -eq 'Borderless') { 'False' } else { 'True' }
+    }
+    $engineConfigs = @(
+        (Join-Path $GameRoot 'TC5\TimeCrisisGame\Config\DefaultEngine.ini'),
+        (Join-Path $userConfigRoot 'TimeCrisisEngine.ini')
+    )
+    $encoding = [Text.Encoding]::GetEncoding(28591)
+    foreach ($engineConfig in $engineConfigs) {
+        if (-not [IO.File]::Exists($engineConfig)) { continue }
+        $stamp = [IO.File]::GetLastWriteTimeUtc($engineConfig)
+        $original = $encoding.GetString([IO.File]::ReadAllBytes($engineConfig))
+        $updated = Update-IniSectionKeys -Content $original -SectionName 'SystemSettings' -Keys $windowKeys
+        Write-TC5File $engineConfig ($encoding.GetBytes($updated))
+        [IO.File]::SetLastWriteTimeUtc($engineConfig, $stamp)
+    }
+
+
+    Set-TC5InputBindings $settings.Bindings $userConfigRoot $GameRoot
+
+    $gameConfigs = @(
+        (Join-Path $GameRoot 'TC5\TimeCrisisGame\Config\DefaultGame.ini'),
+        (Join-Path $GameRoot 'TC5\TimeCrisisGame\Config\TimeCrisisGame.ini'),
+        (Join-Path $userConfigRoot 'TimeCrisisGame.ini')
+    )
+    $reticleKeys = [ordered]@{
+        bDisplayGunCrosshairs = if ($settings.CrosshairMode -eq 'Native') { 'True' } else { 'False' }
+    }
+    foreach ($gameConfig in ($gameConfigs | Select-Object -Unique)) {
+        if (-not [IO.File]::Exists($gameConfig)) { continue }
+        $stamp = [IO.File]::GetLastWriteTimeUtc($gameConfig)
+        $original = $encoding.GetString([IO.File]::ReadAllBytes($gameConfig))
+        $updated = Update-IniSectionKeys -Content $original -SectionName 'RailsShooterGame.RailsShooterPlayerWeaponGun' -Keys $reticleKeys
+        if ($updated -cne $original) {
+            Write-TC5File $gameConfig ($encoding.GetBytes($updated))
+            [IO.File]::SetLastWriteTimeUtc($gameConfig, $stamp)
+        }
+    }
+}
+
+function Format-TC5InputEntry([string]$Binding, [string]$Command) {
+    $parts = $Binding.Split('+')
+    $entry = 'Bindings=(Name="{0}",Command="{1}"' -f $parts[-1], $Command
+    if ($parts -contains 'Ctrl') { $entry += ',Control=True' }
+    if ($parts -contains 'Alt') { $entry += ',Alt=True' }
+    if ($parts -contains 'Shift') { $entry += ',Shift=True' }
+    return "$entry)"
+}
+
+function Set-TC5InputBindings($Bindings, [string]$UserConfigRoot, [string]$GameRoot = $script:TC5Root) {
+    if (-not $Bindings -or @($Bindings.Values | Sort-Object -Unique).Count -ne $script:TC5Actions.Count) {
+        throw 'Each control needs a different binding.'
+    }
+    foreach ($action in $script:TC5Actions.Keys) {
+        if (-not (Test-TC5Binding $action $Bindings[$action])) { throw "Invalid binding for $action." }
+    }
+
+    $baseInput = Join-Path $GameRoot 'TC5\Engine\Config\BaseInput.ini'
+    $defaultInput = Join-Path $GameRoot 'TC5\TimeCrisisGame\Config\DefaultInput.ini'
+    $userInput = Join-Path $UserConfigRoot 'TimeCrisisInput.ini'
+    # Keep the other keys and bytes, including the game's Japanese comments.
+    $encoding = [Text.Encoding]::GetEncoding(28591)
+    $fire = Format-TC5InputEntry 'LeftMouseButton' 'Fire'
+    $base = $encoding.GetString([IO.File]::ReadAllBytes($baseInput))
+    $base = $base -replace ('(?m)^' + [Regex]::Escape($fire) + '(?=\r?$)'), ";$fire"
+
+    $startMarker = '; BEGIN TC5 LAUNCHER BINDINGS'
+    $endMarker = '; END TC5 LAUNCHER BINDINGS'
+    $stockPause = [Regex]::Escape((Format-TC5InputEntry 'Up' 'DebugPauseButtonPressed'))
+    $sectionPattern = '(?ms)(^\[Engine\.PlayerInput\][^\S\r\n]*\r?\n)(.*?)(?=^\[|\z)'
+    $legacy = foreach ($action in $script:TC5Actions.Keys) {
+        $definition = $script:TC5Actions[$action]
+        [Regex]::Escape((Format-TC5InputEntry $definition.Default $definition.Command))
+    }
+    # Unreal looks up bindings from the end. A chord must take precedence over
+    # the corresponding plain key, such as the stock Shift+T and T.
+    $actions = $script:TC5Actions.Keys | Sort-Object { $Bindings[$_].Split('+').Length }
+    $changes = [ordered]@{ $baseInput = $base }
+    foreach ($path in @($defaultInput, $userInput)) {
+        if (-not [IO.File]::Exists($path) -and $path -eq $userInput) { continue }
+        $original = $encoding.GetString([IO.File]::ReadAllBytes($path))
+        $newline = if ($original.Contains("`r`n")) { "`r`n" } else { "`n" }
+        $prefix = if ($path -eq $defaultInput) { '.' } else { '' }
+        $entries = foreach ($action in $actions) {
+            $prefix + (Format-TC5InputEntry $Bindings[$action] $script:TC5Actions[$action].Command)
+        }
+        $match = [Regex]::Match($original, $sectionPattern)
+        if (-not $match.Success) { throw "Missing [Engine.PlayerInput] section in $path." }
+        $body = $match.Groups[2].Value
+        $body = $body -replace "^(?m)\.?$stockPause(?:\r?\n|\z)", ''
+        $body = $body -replace "(?ms)^$startMarker\r?\n.*?^$endMarker(?:\r?\n|\z)", ''
+        $body = $body -replace ('(?m)^\.?(' + ($legacy -join '|') + ')(?:\r?\n|\z)'), ''
+        $block = (@($startMarker) + $entries + $endMarker) -join $newline
+        $section = $match.Groups[1].Value + $body.TrimEnd("`r`n".ToCharArray()) +
+                   $newline + $newline + $block + $newline + $newline
+        $changes[$path] = $original.Remove($match.Index, $match.Length).Insert($match.Index, $section)
+    }
+    foreach ($path in $changes.Keys) {
+        $stamp = [IO.File]::GetLastWriteTimeUtc($path)
+        Write-TC5File $path ($encoding.GetBytes($changes[$path]))
+        [IO.File]::SetLastWriteTimeUtc($path, $stamp)
+    }
+}
+
+function Get-TC5FileSHA256([string]$Path) {
+    $stream = [IO.File]::OpenRead($Path)
+    try {
+        $sha = [Security.Cryptography.SHA256]::Create()
+        try { return [BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-', '') }
+        finally { $sha.Dispose() }
+    } finally { $stream.Dispose() }
+}
+
+function Save-TC5Settings($settings, [switch]$Deferred) {
+    Assert-TC5PauseBindings $settings
+    if ($Deferred) {
+        if ($settings.GameMode -eq 'LocalCoop') { Assert-TC5LocalProfiles $settings.LocalPlayers }
+        elseif ($settings.AimMode -eq 'Gamepad') { Assert-TC5GamepadProfile $settings.Gamepad }
+        [void](Get-TC5PlayerArguments $settings)
+        $json = $settings | ConvertTo-Json -Depth 6
+        Write-TC5File (Get-TC5ConfigFile) ([Text.Encoding]::UTF8.GetBytes($json + [Environment]::NewLine))
+        return
+    }
+    $gate = Enter-TC5Session
+    try {
+        Assert-TC5NotRunning
+        if ($settings.GameMode -eq 'LocalCoop') { Assert-TC5LocalProfiles $settings.LocalPlayers }
+        else {
+            if ($settings.AimMode -eq 'Gamepad') { Assert-TC5GamepadProfile $settings.Gamepad }
+            [void](Get-TC5PlayerArguments $settings)
+            Set-TC5EngineSettings $settings
+        }
+        $json = $settings | ConvertTo-Json -Depth 6
+        Write-TC5File (Get-TC5ConfigFile) ([Text.Encoding]::UTF8.GetBytes($json + [Environment]::NewLine))
+    } finally {
+        Exit-TC5Session $gate
+    }
+}
+
+function Write-TC5Log([string]$Message) {
+    [IO.File]::AppendAllText($script:TC5LogPath, ('{0:yyyy-MM-dd HH:mm:ss}  {1}{2}' -f
+        (Get-Date), $Message, [Environment]::NewLine))
+}
+
+function Close-TC5LauncherWindow($Window) {
+    if (-not $Window) { return }
+    $owner = $Window.Owner
+    $Window.Close()
+    if ($owner) { $owner.Close() }
+}
+
+function Initialize-TC5WindowActivation {
+    if ('TC5WindowActivation' -as [type]) { return }
+    Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+
+public static class TC5WindowActivation
+{
+    [DllImport("user32.dll")]
+    public static extern IntPtr GetForegroundWindow();
+
+    [DllImport("user32.dll")]
+    private static extern bool IsIconic(IntPtr window);
+
+    [DllImport("user32.dll")]
+    public static extern bool IsWindow(IntPtr window);
+
+    [DllImport("user32.dll")]
+    private static extern bool IsWindowVisible(IntPtr window);
+
+    [DllImport("user32.dll")]
+    public static extern bool SetForegroundWindow(IntPtr window);
+
+    [DllImport("user32.dll")] public static extern short GetAsyncKeyState(int key);
+    [DllImport("user32.dll")] public static extern bool ClipCursor(IntPtr rectangle);
+    [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr window, out int pid);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern uint RegisterWindowMessage(string name);
+    [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr window, uint message, UIntPtr wParam, IntPtr lParam);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr GetProp(IntPtr window, string name);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern IntPtr SendMessageTimeout(IntPtr window, uint message, UIntPtr wParam,
+        IntPtr lParam, uint flags, uint milliseconds, out UIntPtr result);
+
+    public static void AllowPauseMenuFocus(IntPtr window, int launcherPid) {
+        uint message = RegisterWindowMessage("TimeCrisis5.Pause.v1");
+        UIntPtr result;
+        if (message != 0 && window != IntPtr.Zero)
+            SendMessageTimeout(window, message, new UIntPtr(2), new IntPtr(launcherPid), 2, 200, out result);
+    }
+
+    [DllImport("user32.dll")] private static extern bool AllowSetForegroundWindow(int pid);
+    [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr window, out Rect bounds);
+    [DllImport("user32.dll")] private static extern bool GetClientRect(IntPtr window, out Rect bounds);
+    [DllImport("user32.dll")] private static extern bool ClientToScreen(IntPtr window, ref Point point);
+    [DllImport("user32.dll")] private static extern IntPtr MonitorFromWindow(IntPtr window, uint flags);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern bool GetMonitorInfo(IntPtr monitor, ref MonitorInfo info);
+    [DllImport("user32.dll")] private static extern bool SetWindowPos(IntPtr window, IntPtr after, int x, int y, int width, int height, uint flags);
+
+    [StructLayout(LayoutKind.Sequential)] private struct Point { public int X, Y; }
+    [StructLayout(LayoutKind.Sequential)] private struct Rect { public int Left, Top, Right, Bottom; }
+    [StructLayout(LayoutKind.Sequential)] private struct MonitorInfo { public int Size; public Rect Monitor, Work; public uint Flags; }
+
+    public static bool SetSimulationPause(IntPtr window, bool paused) {
+        uint message = RegisterWindowMessage("TimeCrisis5.Pause.v1");
+        if (message == 0 || !IsWindow(window)) return false;
+        UIntPtr result;
+        IntPtr sent = SendMessageTimeout(window, message, new UIntPtr(paused ? 1u : 0u),
+            IntPtr.Zero, 2, 1000, out result);
+        return sent != IntPtr.Zero && (GetProp(window, "TimeCrisis5.PauseRequested.v1") != IntPtr.Zero) == paused;
+    }
+
+    public static bool RestorePauseGameFocus(IntPtr window) {
+        if (!IsWindow(window)) return false;
+        int pid;
+        GetWindowThreadProcessId(window, out pid);
+        AllowSetForegroundWindow(pid);
+        if (IsShown(window) && GetForegroundWindow() != window) SetForegroundWindow(window);
+        SendPauseWindowCommand(window, 3);
+        return GetForegroundWindow() == window && IsShown(window);
+    }
+
+    private static void SendPauseWindowCommand(IntPtr window, uint command) {
+        uint message = RegisterWindowMessage("TimeCrisis5.Pause.v1");
+        UIntPtr result;
+        if (message != 0)
+            SendMessageTimeout(window, message, new UIntPtr(command), IntPtr.Zero, 2, 350, out result);
+    }
+
+    private static bool GameClientOnScreen(IntPtr window, out Rect bounds) {
+        bounds = new Rect();
+        Point origin = new Point();
+        if (!GetClientRect(window, out bounds) || !ClientToScreen(window, ref origin)) return false;
+        bounds.Left += origin.X;
+        bounds.Right += origin.X;
+        bounds.Top += origin.Y;
+        bounds.Bottom += origin.Y;
+        return bounds.Right > bounds.Left && bounds.Bottom > bounds.Top;
+    }
+
+    public static int[] GameClientSize(IntPtr window) {
+        Rect bounds;
+        if (!GameClientOnScreen(window, out bounds)) return new int[] { 0, 0 };
+        return new int[] { bounds.Right - bounds.Left, bounds.Bottom - bounds.Top };
+    }
+
+    public static void CenterPauseMenu(IntPtr menu, IntPtr game) {
+        Rect bounds, popup;
+        if (!GameClientOnScreen(game, out bounds) || !GetWindowRect(menu, out popup)) return;
+        int width = popup.Right - popup.Left, height = popup.Bottom - popup.Top;
+        int x = bounds.Left + (bounds.Right - bounds.Left - width) / 2;
+        int y = bounds.Top + (bounds.Bottom - bounds.Top - height) / 2;
+        var monitor = new MonitorInfo { Size = Marshal.SizeOf(typeof(MonitorInfo)) };
+        if (GetMonitorInfo(MonitorFromWindow(game, 2), ref monitor)) {
+            x = Math.Max(monitor.Work.Left, Math.Min(monitor.Work.Right - width, x));
+            y = Math.Max(monitor.Work.Top, Math.Min(monitor.Work.Bottom - height, y));
+        }
+        SetWindowPos(menu, IntPtr.Zero, x, y, 0, 0, 0x15); // No activate, z-order change, or resize.
+    }
+
+    public static int ForegroundPid() {
+        int pid; GetWindowThreadProcessId(GetForegroundWindow(), out pid); return pid;
+    }
+
+    public static bool IsShown(IntPtr window)
+    {
+        return IsWindowVisible(window) && !IsIconic(window);
+    }
+}
+'@
+}
+
+function Start-TC5Game($settings = (Get-TC5Settings), $LauncherWindow) {
+    if ($settings.GameMode -eq 'LocalCoop') {
+        Start-TC5LocalGame $settings $LauncherWindow
+        return
+    }
+    $gate = Enter-TC5Session
+    $game = $null
+    $helper = $null
+    $inputProcess = $null
+    $profileFile = $null
+    $gamepad = $false
+    $logReady = $false
+    $restart = $false
+    try {
+        Assert-TC5NotRunning
+        Assert-TC5PauseBindings $settings
+        $playerArgs = Get-TC5PlayerArguments $settings
+        [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($script:TC5LogPath))
+        [IO.File]::WriteAllText($script:TC5LogPath, '')
+        [IO.File]::Delete((Join-Path $script:TC5Root 'Logs\latest-display.log'))
+        [IO.File]::Delete((Join-Path $script:TC5Root 'Logs\latest-input.log'))
+        $hardModeLog = Join-Path $script:TC5Root 'Logs\latest-hard-mode.log'
+        [IO.File]::Delete($hardModeLog)
+        $logReady = $true
+        $windowMode = Get-TC5WindowMode $settings
+        $gamepad = $settings.AimMode -eq 'Gamepad'
+        $useOverlay = -not $gamepad -and $settings.CrosshairMode -eq 'HD4K'
+        $sslCnf = Join-Path $script:TC5Root 'openssl.cnf'
+        $crossExe = Join-Path $script:TC5Root 'TC5Crosshair.exe'
+        $inputDir = Join-Path $script:TC5Root 'Input'
+        $inputExe = Join-Path $inputDir 'DemulShooterX64.exe'
+        $required = @($script:TC5GamePath, (Join-Path $inputDir 'DsCore.dll'), $sslCnf)
+        if ($gamepad) { $required += Join-Path $inputDir 'TC5LocalInput.exe' }
+        else { $required += @($inputExe, (Join-Path $inputDir 'config.ini')) }
+        if ($useOverlay) { $required += $crossExe }
+        $required += (Join-Path ([IO.Path]::GetDirectoryName($script:TC5GamePath)) 'd3d9.dll')
+        foreach ($file in $required) {
+            if (-not [IO.File]::Exists($file)) { throw "Missing file: $file" }
+        }
+        if ((Get-TC5FileSHA256 $script:TC5GamePath) -ne $script:TC5GameHash) {
+            throw 'This game executable does not match the original build supported by the bundled input helper.'
+        }
+
+        Initialize-TC5WindowActivation
+        $engineSettings = $settings
+        if ($gamepad) {
+            Assert-TC5GamepadProfile $settings.Gamepad
+            Initialize-TC5LocalInput
+            if ($settings.Gamepad.DevicePath -notin @([TC5LocalCoop.Device]::Scan() | ForEach-Object Path)) {
+                throw 'The selected gamepad is disconnected. Connect it or change the device in Settings.'
+            }
+            $engineSettings = [ordered]@{}
+            foreach ($key in $settings.Keys) { $engineSettings[$key] = $settings[$key] }
+            $engineSettings.Bindings = Get-TC5RoutedBindings
+        }
+        Set-TC5EngineSettings $engineSettings
+        $width, $height = $settings.Resolution.Split('x')
+        $displayArg = if ($windowMode -eq 'Fullscreen') { '-Fullscreen' } else { '-Windowed' }
+        $start = [Diagnostics.ProcessStartInfo]::new($script:TC5GamePath)
+        $voiceArg = '-VoiceLanguage="{0}"' -f $settings.VoiceLanguage
+        $start.Arguments = "-NOINI -NOSPLASH -Language=$($settings.TextLanguage) $voiceArg $playerArgs $displayArg -ResX=$width -ResY=$height"
+        $start.WorkingDirectory = [IO.Path]::GetDirectoryName($script:TC5GamePath)
+        $start.UseShellExecute = $false
+        $start.EnvironmentVariables['OPENSSL_CONF'] = $sslCnf
+        $start.EnvironmentVariables['__COMPAT_LAYER'] = 'WIN8RTM HIGHDPIAWARE'
+        $start.EnvironmentVariables['TC5_MOUSE_COMPAT'] = if ($settings.AimMode -eq 'Cursor') { '1' } else { '0' }
+        $start.EnvironmentVariables['TC5_GAMEPAD'] = if ($gamepad) { '1' } else { '0' }
+        $start.EnvironmentVariables['TC5_PAUSE_KEY'] = [string]$script:TC5PauseKeys[$settings.PauseKey]
+        $start.EnvironmentVariables['TC5_FREE_PLAY'] = if ($settings.FreePlay) { '1' } else { '0' }
+        $start.EnvironmentVariables['TC5_SHOW_NORMAL'] = '1'
+        $start.EnvironmentVariables['TC5_HARD_MODE'] = if ($settings.HardMode) { '1' } else { '0' }
+        $difficulty = [Array]::IndexOf($script:TC5Choices.Difficulty, $settings.Difficulty) - 1
+        $start.EnvironmentVariables['TC5_ARCADE_DIFFICULTY'] = [string]$difficulty
+        if ($settings.HardMode -or $difficulty -ge 0 -or $settings.FreePlay) { $start.EnvironmentVariables['TC5_HARD_MODE_LOG'] = $hardModeLog }
+        $start.EnvironmentVariables['TC5_BORDERLESS'] = if ($windowMode -eq 'Borderless') { '1' } else { '0' }
+        $mouseSensitivity = if ($settings.AimMode -eq 'Cursor') { [string]$settings.MouseSensitivity } else { '100' }
+        $start.EnvironmentVariables['TC5_MOUSE_SENSITIVITY'] = $mouseSensitivity
+
+        Write-TC5Log "Starting $($start.FileName) $($start.Arguments)"
+        Write-TC5Log "Display: $windowMode. Crosshair: $($settings.CrosshairMode). Aim: $($settings.AimMode). Anti-aliasing: $($settings.Antialiasing). Difficulty: $($settings.Difficulty). Ultimate: $($settings.HardMode)."
+        Write-TC5Log "Text language: $($settings.TextLanguage). Voice language: $($settings.VoiceLanguage)."
+        Write-TC5Log "Game mode: $($settings.GameMode). Mouse sensitivity: $mouseSensitivity%. Free Play: $($settings.FreePlay)."
+        if (-not $gamepad) {
+            $aim = [Diagnostics.ProcessStartInfo]::new($inputExe)
+            $aim.Arguments = '-target=es3 -rom=tc5'
+            if ($settings.AimMode -eq 'Cursor') { $aim.Arguments += ' -cursor' }
+            $aim.WorkingDirectory = $inputDir
+            $aim.UseShellExecute = $false
+            $aim.CreateNoWindow = $true
+            $aim.WindowStyle = 'Hidden'
+            $aim.EnvironmentVariables['TC5_MOUSE_SENSITIVITY'] = $mouseSensitivity
+            $inputProcess = [Diagnostics.Process]::Start($aim)
+            if ($null -eq $inputProcess) { throw 'Windows did not start the input helper.' }
+            Write-TC5Log "Input helper process ID: $($inputProcess.Id)."
+        }
+        $launchForeground = [TC5WindowActivation]::GetForegroundWindow()
+        $game = [Diagnostics.Process]::Start($start)
+        if ($null -eq $game) { throw 'Windows did not start the game process.' }
+        Write-TC5Log "Game process ID: $($game.Id)."
+
+        $elapsed = [Diagnostics.Stopwatch]::StartNew()
+        while (-not $game.HasExited) {
+            $game.Refresh()
+            if ($game.MainWindowHandle -ne [IntPtr]::Zero -and $game.MainWindowTitle -like 'TimeCrisis Game*') { break }
+            if ($elapsed.Elapsed.TotalSeconds -ge 90) {
+                throw 'The game process started, but no game window appeared within 90 seconds.'
+            }
+            Start-Sleep -Milliseconds 250
+        }
+
+        if ($game.HasExited) {
+            throw ('The game closed before creating a game window (exit code 0x{0:X8}).' -f $game.ExitCode)
+        }
+
+        Write-TC5Log "Game window available after $([Math]::Round($elapsed.Elapsed.TotalSeconds, 1)) s."
+
+        $gameWindow = $game.MainWindowHandle
+        if ($gamepad) {
+            $profile = [ordered]@{}
+            foreach ($key in $settings.Gamepad.Keys) { $profile[$key] = $settings.Gamepad[$key] }
+            $profile.Bindings = $settings.Bindings
+            $profile.SightMode = $settings.CrosshairMode
+            $profile.SightStyle = $settings.CrosshairStyle
+            $profile.SightSize = $settings.CrosshairSize
+            $profileFile = Join-Path $script:TC5Root 'Logs\gamepad-session.json'
+            $routerError = Join-Path $script:TC5Root 'Logs\latest-gamepad-error.log'
+            $inputProcess = Start-TC5InputRouter @($gameWindow) @($profile) $profileFile $routerError
+            $timer = [Diagnostics.Stopwatch]::StartNew()
+            while (-not [TC5LocalCoop.Desktop]::IsCabinetReady($gameWindow)) {
+                if ($inputProcess.HasExited -or $game.HasExited) { throw "Gamepad startup stopped. Check $routerError." }
+                if ($timer.Elapsed.TotalSeconds -ge 15) { throw 'Gamepad controls did not attach to the game window.' }
+                Start-Sleep -Milliseconds 100
+            }
+            Write-TC5Log "Gamepad attached. Device: $($profile.DevicePath). Sensitivity: $($profile.Sensitivity)%."
+        }
+        $visible = [TC5WindowActivation]::IsShown($gameWindow)
+        $foreground = [TC5WindowActivation]::GetForegroundWindow()
+        # The native startup normally activates the game. Only try the fallback
+        # while the original launch window still owns the foreground.
+        if ($visible -and $foreground -ne $gameWindow -and $foreground -eq $launchForeground) {
+            [void][TC5WindowActivation]::SetForegroundWindow($gameWindow)
+            for ($attempt = 0; $attempt -lt 10; $attempt++) {
+                if ([TC5WindowActivation]::GetForegroundWindow() -eq $gameWindow -or $game.HasExited) { break }
+                Start-Sleep -Milliseconds 50
+            }
+        }
+        Close-TC5LauncherWindow $LauncherWindow
+        $visible = [TC5WindowActivation]::IsShown($gameWindow)
+        $active = $visible -and [TC5WindowActivation]::GetForegroundWindow() -eq $gameWindow
+        Write-TC5Log "Game window visible: $visible. Game window in foreground: $active."
+
+        if ($useOverlay) {
+            $cross = [Diagnostics.ProcessStartInfo]::new($crossExe)
+            $cross.WorkingDirectory = $script:TC5Root
+            $cross.UseShellExecute = $false
+            $cross.Arguments = "--pid=$($game.Id) --overlay=1 --style=$($settings.CrosshairStyle) --size=$($settings.CrosshairSize)"
+            $cross.EnvironmentVariables['TC5_MOUSE_SENSITIVITY'] = $mouseSensitivity
+            $helper = [Diagnostics.Process]::Start($cross)
+            if ($null -eq $helper) { throw 'Windows did not start the display helper.' }
+            Write-TC5Log "Display helper process ID: $($helper.Id)."
+        }
+
+        $pauseState = New-TC5PauseState $settings @($game) @($gameWindow)
+        while (-not $game.WaitForExit(25)) {
+            $action = Invoke-TC5PausePoll $pauseState
+            if ($action -in 'Quit','Restart') {
+                $restart = $action -eq 'Restart'
+                if (-not $game.HasExited) { [void]$game.CloseMainWindow() }
+                $pauseState.Disabled = $true
+            }
+            if ($inputProcess.HasExited) {
+                if ($gamepad -and $inputProcess.ExitCode -eq 0 -and -not [TC5WindowActivation]::IsWindow($gameWindow)) {
+                    if (-not $game.WaitForExit(10000)) {
+                        Write-TC5Log 'The game window closed, but the game process did not exit. Ending the remaining process.'
+                        $game.Kill()
+                        $game.WaitForExit()
+                        return
+                    }
+                    break
+                }
+                throw "The input helper closed while the game was running. Check the aim device in Settings."
+            }
+            if ($helper -and $helper.HasExited) {
+                if ($useOverlay -or $helper.ExitCode -ne 0) {
+                    Write-TC5Log "Display helper stopped while the game was running (exit code $($helper.ExitCode))."
+                }
+                $helper.Dispose()
+                $helper = $null
+            }
+        }
+        Write-TC5Log ('Game exited with code 0x{0:X8}.' -f $game.ExitCode)
+        if ($game.ExitCode -ne 0) {
+            throw ('The game closed with exit code 0x{0:X8}.' -f $game.ExitCode)
+        }
+    } catch {
+        if ($logReady) { Write-TC5Log $_.Exception.Message }
+        throw
+    } finally {
+        if ($gamepad -and $game -and -not $game.HasExited) {
+            [void]$game.CloseMainWindow()
+            if (-not $game.WaitForExit(3500)) { $game.Kill(); $game.WaitForExit() }
+        }
+        if ($inputProcess) {
+            try { if (-not $inputProcess.WaitForExit(1000)) { $inputProcess.Kill() } }
+            catch [InvalidOperationException] { }
+            finally { $inputProcess.Dispose() }
+        }
+        if ($helper) { $helper.Dispose() }
+        if ($game) { $game.Dispose() }
+        if ($profileFile) { [IO.File]::Delete($profileFile) }
+        Exit-TC5Session $gate
+    }
+    if ($restart) { Start-TC5Game (Get-TC5Settings) }
+}
+
+. (Join-Path $PSScriptRoot 'tc5-local-coop.ps1')
+. (Join-Path $PSScriptRoot 'tc5-pause.ps1')

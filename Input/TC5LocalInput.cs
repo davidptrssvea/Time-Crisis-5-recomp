@@ -1,0 +1,714 @@
+using System;
+using System.Collections.Generic;
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Drawing;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Web.Script.Serialization;
+using System.Windows.Forms;
+using DsCore.RawInput;
+using DsCore.Win32;
+
+namespace TC5LocalCoop
+{
+    public sealed class Device
+    {
+        internal RawInputController Controller;
+        public string Path { get; internal set; }
+        public string Label { get; internal set; }
+        public bool IsXInputMirror
+        {
+            get { return Controller != null && Path.IndexOf("&IG_", StringComparison.OrdinalIgnoreCase) >= 0; }
+        }
+
+        public static Device[] Scan()
+        {
+            var types = new[] { RawInputDeviceType.RIM_TYPEMOUSE, RawInputDeviceType.RIM_TYPEHID };
+            var controllers = RawInputHelper.GetRawInputDevices(types).Where(controller =>
+                controller.DeviceHandle != IntPtr.Zero && !String.IsNullOrEmpty(controller.DeviceName) &&
+                (controller.DeviceType == RawInputDeviceType.RIM_TYPEMOUSE ||
+                    ((controller.DHidUsage == HidUsage.Joystick || controller.DHidUsage == HidUsage.Gamepad) &&
+                        controller.AxisList.Contains(0x30) && controller.AxisList.Contains(0x31))));
+            var devices = new List<Device>();
+            foreach (var controller in controllers.OrderBy(c => c.DeviceName, StringComparer.OrdinalIgnoreCase))
+            {
+                string path = controller.DeviceName;
+                bool mouse = controller.DeviceType == RawInputDeviceType.RIM_TYPEMOUSE;
+
+                // These composite receivers also expose HID collections that do not
+                // represent a separate aiming device.
+                bool logitechReceiver = path.IndexOf("VID_046D&PID_C548&", StringComparison.OrdinalIgnoreCase) >= 0;
+                if ((logitechReceiver && !mouse && path.IndexOf("&MI_03#", StringComparison.OrdinalIgnoreCase) >= 0) ||
+                    path.IndexOf("VID_413C&PID_2126&MI_02&Col03#", StringComparison.OrdinalIgnoreCase) >= 0)
+                    continue;
+
+                string label;
+                if (logitechReceiver && mouse)
+                    label = "Logitech USB Receiver (mouse)";
+                else if (mouse && path.IndexOf("VID_16C0&PID_0F38&MI_02&Col02#", StringComparison.OrdinalIgnoreCase) >= 0)
+                    label = "Sinden Lightgun";
+                else
+                {
+                    string product = controller.ProductName;
+                    if (String.IsNullOrWhiteSpace(product) || product.Equals("[Unknown Product]", StringComparison.OrdinalIgnoreCase))
+                        product = String.IsNullOrEmpty(controller.VID) ? "Raw input device" : controller.VID + ":" + controller.PID;
+                    label = product + (mouse ? " (mouse)" : " (HID controller)");
+                }
+                devices.Add(new Device { Controller = controller, Path = path, Label = label });
+            }
+
+            // Keep genuinely separate devices with identical product names selectable.
+            foreach (var group in devices.GroupBy(device => device.Label, StringComparer.OrdinalIgnoreCase).Where(group => group.Count() > 1))
+            {
+                int number = 1;
+                foreach (var device in group)
+                    device.Label = group.Key + " #" + number++;
+            }
+            for (int slot = 0; slot < Gamepad.Slots; slot++)
+            {
+                Gamepad.State state;
+                if (Gamepad.Read(slot, out state))
+                    devices.Add(new Device { Path = Gamepad.Path(slot), Label = "Gamepad " + (slot + 1) + " (XInput)" });
+            }
+            return devices.ToArray();
+        }
+    }
+
+    public sealed class DevicePicker : NativeWindow, IDisposable
+    {
+        private readonly Device[] devices = Device.Scan();
+        private readonly PadButton[] lastButtons = new PadButton[Gamepad.Slots];
+        private readonly bool hasXInput;
+        public string Selection { get; private set; }
+
+        public DevicePicker()
+        {
+            hasXInput = devices.Any(device => Gamepad.Slot(device.Path) >= 0);
+            CreateHandle(new CreateParams { Caption = "Time Crisis 5 Identify Device", Parent = new IntPtr(-3) });
+            for (int slot = 0; slot < lastButtons.Length; slot++) lastButtons[slot] = Gamepad.ReadButtons(slot);
+            try { Native.RegisterRawInput(Handle, false); }
+            catch { DestroyHandle(); throw; }
+        }
+
+        protected override void WndProc(ref Message message)
+        {
+            RawInputHeader header;
+            if (message.Msg == 0xFF && Selection == null && Native.ReadHeader(message.LParam, out header))
+            {
+                Device device = Array.Find(devices, item => item.Controller != null &&
+                    (!hasXInput || !item.IsXInputMirror) && item.Controller.DeviceHandle == header.hDevice);
+                if (device != null)
+                {
+                    bool pressed;
+                    if (header.dwType == RawInputDeviceType.RIM_TYPEMOUSE)
+                    {
+                        RawInputDataMouse packet;
+                        pressed = Native.ReadMouse(message.LParam, out packet) && ((int)packet.data.usButtonFlags & 0x155) != 0;
+                    }
+                    else
+                    {
+                        device.Controller.ProcessRawInputData(message.LParam);
+                        pressed = device.Controller.Hid_Buttons != null && device.Controller.Hid_Buttons.Any(button => button);
+                    }
+                    if (pressed) Selection = device.Path;
+                }
+            }
+            base.WndProc(ref message);
+        }
+
+        public string ReadSelection()
+        {
+            for (int slot = 0; Selection == null && slot < lastButtons.Length; slot++)
+            {
+                PadButton current = Gamepad.ReadButtons(slot);
+                if ((current & ~lastButtons[slot]) != PadButton.None) Selection = Gamepad.Path(slot);
+                lastButtons[slot] = current;
+            }
+            return Selection;
+        }
+
+        public void Dispose() { DestroyHandle(); }
+    }
+
+    public static class Desktop
+    {
+        public static bool CabinetsReady(IntPtr first, IntPtr second)
+        {
+            return IsCabinetReady(first) && IsCabinetReady(second);
+        }
+
+        public static bool IsCabinetReady(IntPtr window)
+        {
+            return Native.GetProp(window, "TimeCrisis5.LocalCoop.Ready.v1") != IntPtr.Zero;
+        }
+
+        public static Rectangle[] GetCabinetBounds()
+        {
+            IntPtr previous = Native.SetThreadDpiAwarenessContext(new IntPtr(-4));
+            try
+            {
+                Rectangle workArea = Screen.PrimaryScreen.WorkingArea;
+                int width = Math.Min(1920, Math.Min(workArea.Width / 2, workArea.Height * 16 / 9));
+                width -= width % 16;
+                if (width < 640) throw new InvalidOperationException("Local co-op needs a desktop at least 1280 pixels wide.");
+                int height = width * 9 / 16;
+                int left = workArea.Left + (workArea.Width - 2 * width) / 2;
+                int top = workArea.Top + (workArea.Height - height) / 2;
+                return new[] { new Rectangle(left, top, width, height), new Rectangle(left + width, top, width, height) };
+            }
+            finally { if (previous != IntPtr.Zero) Native.SetThreadDpiAwarenessContext(previous); }
+        }
+
+        internal static void PlaceCabinet(IntPtr window, Rectangle bounds)
+        {
+            IntPtr previous = Native.SetThreadDpiAwarenessContext(new IntPtr(-4));
+            try
+            {
+                int style = Native.GetWindowLong(window, -16);
+                Native.SetWindowLong(window, -16, style & ~0x00CF0000);
+                if (!Native.SetWindowPos(window, IntPtr.Zero, bounds.X, bounds.Y, bounds.Width, bounds.Height, 0x4034))
+                    throw new Win32Exception(Marshal.GetLastWin32Error());
+            }
+            finally { if (previous != IntPtr.Zero) Native.SetThreadDpiAwarenessContext(previous); }
+        }
+    }
+
+    public sealed class PlayerProfile
+    {
+        public string DevicePath { get; set; }
+        public int Sensitivity { get; set; }
+        public bool AbsoluteToWindow { get; set; }
+        public Dictionary<string, string> Bindings { get; set; }
+        public Dictionary<string, string> GamepadBindings { get; set; }
+        public string GamepadStick { get; set; }
+        public string SightMode { get; set; }
+        public string SightStyle { get; set; }
+        public string SightSize { get; set; }
+    }
+
+    internal static class Native
+    {
+        internal static readonly uint HeaderSize = (uint)Marshal.SizeOf(typeof(RawInputHeader));
+
+        [DllImport("user32.dll", SetLastError = true, CharSet = CharSet.Unicode)] internal static extern uint RegisterWindowMessage(string name);
+        [DllImport("user32.dll", SetLastError = true)] internal static extern bool PostMessage(IntPtr window, uint message, UIntPtr operation, IntPtr data);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] internal static extern IntPtr GetProp(IntPtr window, string name);
+        [DllImport("user32.dll")] internal static extern IntPtr GetForegroundWindow();
+        [DllImport("user32.dll")] internal static extern bool IsIconic(IntPtr window);
+        [DllImport("user32.dll")] internal static extern bool IsWindow(IntPtr window);
+        [DllImport("user32.dll")] internal static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
+        [DllImport("user32.dll")] internal static extern int GetWindowLong(IntPtr window, int index);
+        [DllImport("user32.dll")] internal static extern int SetWindowLong(IntPtr window, int index, int value);
+        [DllImport("user32.dll", SetLastError = true)] internal static extern bool SetWindowPos(IntPtr window, IntPtr after, int x, int y, int width, int height, uint flags);
+        [DllImport("user32.dll")] internal static extern bool ClipCursor(IntPtr rectangle);
+        [DllImport("user32.dll")] internal static extern bool ClipCursor(ref Rect rectangle);
+        [DllImport("user32.dll")] internal static extern bool GetClipCursor(out Rect rectangle);
+        [DllImport("user32.dll")] internal static extern bool GetClientRect(IntPtr window, out Rect rectangle);
+        [DllImport("user32.dll")] internal static extern bool ClientToScreen(IntPtr window, ref Point point);
+        [DllImport("user32.dll")] internal static extern uint GetRawInputData(IntPtr handle, RawInputUiCommand command,
+            out KeyboardPacket packet, ref uint packetSize, uint headerSize);
+
+        [StructLayout(LayoutKind.Sequential)] internal struct Rect
+        {
+            internal int Left, Top, Right, Bottom;
+        }
+
+        [StructLayout(LayoutKind.Sequential)] internal struct KeyboardPacket
+        {
+            internal RawInputHeader Header;
+            internal ushort MakeCode, Flags, Reserved, Key;
+            internal uint Message, ExtraInformation;
+        }
+
+        internal static Rectangle ClientBounds(IntPtr window)
+        {
+            Rect client;
+            var origin = new Point();
+            if (!GetClientRect(window, out client) || !ClientToScreen(window, ref origin)) return Rectangle.Empty;
+            return new Rectangle(origin.X, origin.Y, client.Right, client.Bottom);
+        }
+
+        internal static void RegisterRawInput(IntPtr window, bool trackKeyboard)
+        {
+            var usages = new List<HidUsage> { HidUsage.Mouse, HidUsage.Joystick, HidUsage.Gamepad };
+            if (trackKeyboard) usages.Add(HidUsage.Keyboard);
+            var devices = usages.Select(usage => new RawInputDevice {
+                UsagePage = HidUsagePage.GENERIC, Usage = usage, hwndTarget = window,
+                dwFlags = (RawInputDeviceFlags)(trackKeyboard ? 0x2100 : 0x0100) }).ToArray();
+            if (!Win32API.RegisterRawInputDevices(devices, (uint)devices.Length, (uint)Marshal.SizeOf(devices[0])))
+                throw new Win32Exception(Marshal.GetLastWin32Error(), "Could not register the co-op input devices.");
+        }
+
+        internal static bool ReadHeader(IntPtr handle, out RawInputHeader header)
+        {
+            uint size = HeaderSize;
+            return Win32API.GetRawInputData(handle, RawInputUiCommand.RID_HEADER, out header, ref size, HeaderSize) != UInt32.MaxValue;
+        }
+
+        internal static bool ReadMouse(IntPtr handle, out RawInputDataMouse packet)
+        {
+            uint size = (uint)Marshal.SizeOf(typeof(RawInputDataMouse));
+            return Win32API.GetRawInputData(handle, RawInputUiCommand.RID_INPUT, out packet, ref size, HeaderSize) != UInt32.MaxValue;
+        }
+    }
+
+    internal sealed class Cabinet
+    {
+        internal static readonly string[] Actions = { "Fire", "LeftPedal", "RightPedal", "Weapon", "Credit", "Crosshair", "Quit" };
+        private const int ToggleSight = 5;
+        private const double PadSightHoldSeconds = 0.65;
+        internal readonly IntPtr Window;
+        internal readonly PlayerProfile Profile;
+        internal readonly int PadSlot;
+        internal readonly bool UsesVectorSight;
+        internal Device Device;
+        internal Rectangle Bounds;
+        private readonly uint message;
+        private readonly Dictionary<int, int> bindings = new Dictionary<int, int>();
+        private readonly Dictionary<int, int> downKeys = new Dictionary<int, int>();
+        private readonly PadButton[] padBindings = new PadButton[Actions.Length];
+        private readonly bool[] padDown = new bool[Actions.Length];
+        private double padSightHold;
+        private int lastPadProbe;
+        private bool padDisconnected;
+        private double x = 0.5, y = 0.5;
+        private IntPtr lastAim = new IntPtr(-1);
+        private IntPtr pendingAim;
+        private bool aimChanged;
+        internal bool SightVisible = true;
+
+        internal Point SightPosition
+        {
+            get
+            {
+                return new Point(Bounds.Left + (int)Math.Round(x * (Bounds.Width - 1)),
+                    Bounds.Top + (int)Math.Round(y * (Bounds.Height - 1)));
+            }
+        }
+
+        internal Cabinet(IntPtr window, PlayerProfile profile, uint inputMessage)
+        {
+            Window = window;
+            Profile = profile;
+            PadSlot = Gamepad.Slot(profile.DevicePath);
+            UsesVectorSight = String.IsNullOrEmpty(profile.SightMode) || profile.SightMode == "HD4K";
+            message = inputMessage;
+            for (int action = 0; action < Actions.Length; action++)
+            {
+                bindings.Add(ParseBinding(profile.Bindings[Actions[action]]), action);
+                if (PadSlot >= 0)
+                    padBindings[action] = (PadButton)Enum.Parse(typeof(PadButton), profile.GamepadBindings[Actions[action]]);
+            }
+        }
+
+        internal static int ParseBinding(string value)
+        {
+            string[] parts = value.Split('+');
+            string key = parts[parts.Length - 1];
+            string[] digits = { "Zero", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine" };
+            bool numPad = key.StartsWith("NumPad", StringComparison.Ordinal);
+            int digit = Array.IndexOf(digits, numPad ? key.Substring(6) : key);
+            if (digit >= 0) key = (numPad ? "NumPad" : "D") + digit;
+            switch (key)
+            {
+                case "LeftMouseButton": key = "LButton"; break;
+                case "RightMouseButton": key = "RButton"; break;
+                case "MiddleMouseButton": key = "MButton"; break;
+                case "ThumbMouseButton": key = "XButton1"; break;
+                case "ThumbMouseButton2": key = "XButton2"; break;
+                case "SpaceBar": key = "Space"; break;
+                case "BackSpace": key = "Back"; break;
+            }
+            Keys virtualKey;
+            if (!Enum.TryParse(key, true, out virtualKey)) throw new ArgumentException("Unsupported binding " + value);
+            int modifiers = (parts.Contains("Shift") ? 1 : 0) | (parts.Contains("Ctrl") ? 2 : 0) | (parts.Contains("Alt") ? 4 : 0);
+            return (int)virtualKey | (modifiers << 8);
+        }
+
+        internal void Send(uint operation, IntPtr data)
+        {
+            Native.PostMessage(Window, message, new UIntPtr(operation), data);
+        }
+
+        internal void Key(int key, int modifiers, bool down)
+        {
+            int action;
+            if (!down)
+            {
+                if (!downKeys.TryGetValue(key, out action)) return;
+                downKeys.Remove(key);
+                if (!padDown[action]) SetAction(action, false);
+                return;
+            }
+            if (downKeys.ContainsKey(key) || !bindings.TryGetValue(key | (modifiers << 8), out action)) return;
+            FlushAim();
+            downKeys.Add(key, action);
+            if (!padDown[action]) SetAction(action, true);
+        }
+
+        internal void ReleaseAll()
+        {
+            foreach (int action in downKeys.Values)
+                if (!padDown[action]) SetAction(action, false);
+            downKeys.Clear();
+            SetPadButtons(PadButton.None);
+        }
+
+        private void SetAction(int action, bool down)
+        {
+            if (action == ToggleSight && UsesVectorSight)
+            {
+                if (down) SightVisible = !SightVisible;
+            }
+            else Send((down ? 0x100u : 0x200u) + (uint)action, IntPtr.Zero);
+        }
+
+        private void SetPadButtons(PadButton buttons, double seconds = 0)
+        {
+            for (int action = 0; action < Actions.Length; action++)
+            {
+                bool down = (buttons & padBindings[action]) != PadButton.None;
+                if (action == ToggleSight && UsesVectorSight)
+                {
+                    // A brief press while navigating must not leave the player without a sight.
+                    double held = down ? padSightHold + seconds : 0;
+                    if (padSightHold < PadSightHoldSeconds && held >= PadSightHoldSeconds && !downKeys.ContainsValue(action))
+                        SetAction(action, true);
+                    padSightHold = held;
+                    padDown[action] = down;
+                    continue;
+                }
+                if (padDown[action] == down) continue;
+                padDown[action] = down;
+                if (!downKeys.ContainsValue(action)) SetAction(action, down);
+            }
+        }
+
+        internal void PollGamepad(int now, double seconds)
+        {
+            if (PadSlot < 0 || (padDisconnected && unchecked(now - lastPadProbe) < 500)) return;
+            lastPadProbe = now;
+            Gamepad.State state;
+            padDisconnected = !Gamepad.Read(PadSlot, out state);
+            if (padDisconnected)
+            {
+                SetPadButtons(PadButton.None);
+                return;
+            }
+            ApplyGamepadSample(state, seconds);
+        }
+
+        internal void ApplyGamepadSample(Gamepad.State state, double seconds)
+        {
+            double horizontal, vertical;
+            state.Aim(Profile.GamepadStick, out horizontal, out vertical);
+            if ((horizontal != 0 || vertical != 0) && Bounds.Width > 1 && Bounds.Height > 1)
+            {
+                if (!padDown[ToggleSight]) SightVisible = true;
+                double travel = seconds * 0.9 * Profile.Sensitivity / 100.0;
+                x = Clamp(x + horizontal * travel);
+                y = Clamp(y + vertical * travel * (Bounds.Width - 1) / (Bounds.Height - 1));
+                UpdateAim();
+                FlushAim();
+            }
+            SetPadButtons(state.Buttons, seconds);
+        }
+
+        private static double Clamp(double value) { return Math.Min(1.0, Math.Max(0.0, value)); }
+
+        internal void PointAt(int px, int py, Rectangle inputArea, bool relative)
+        {
+            Rectangle bounds = Bounds;
+            if (bounds.Width < 2 || bounds.Height < 2) return;
+            if (relative)
+            {
+                double gain = Profile.Sensitivity / 100.0;
+                x = Clamp(x + px * gain / (bounds.Width - 1));
+                y = Clamp(y + py * gain / (bounds.Height - 1));
+            }
+            else if (Profile.AbsoluteToWindow)
+            {
+                x = Clamp(px / 65535.0);
+                y = Clamp(py / 65535.0);
+            }
+            else
+            {
+                x = Clamp((inputArea.Left + px / 65535.0 * (inputArea.Width - 1) - bounds.Left) / (bounds.Width - 1));
+                y = Clamp((inputArea.Top + py / 65535.0 * (inputArea.Height - 1) - bounds.Top) / (bounds.Height - 1));
+            }
+            UpdateAim();
+        }
+
+        private void UpdateAim()
+        {
+            pendingAim = new IntPtr((long)Math.Round(x * 65535) | ((long)Math.Round(y * 65535) << 16));
+            aimChanged = true;
+        }
+
+        internal void FlushAim()
+        {
+            if (!aimChanged) return;
+            aimChanged = false;
+            if (pendingAim == lastAim) return;
+            lastAim = pendingAim;
+            Send(2, lastAim);
+        }
+    }
+
+    internal sealed class Router : NativeWindow, IDisposable
+    {
+        private static readonly int[] MouseKeys = { 1, 2, 4, 5, 6 };
+        private readonly Cabinet[] cabinets;
+        private readonly Timer timer = new Timer { Interval = 8 };
+        private readonly HashSet<int> heldModifiers = new HashSet<int>();
+        private Native.Rect previousClip;
+        private IntPtr clippedWindow;
+        private Rectangle clippedBounds;
+        private IntPtr routedForeground;
+        private bool routing;
+        private int lastAttach;
+        private long lastPoll;
+        private readonly Rectangle[] layout;
+        private readonly TC5Crosshair.Program.CrosshairForm[] sights;
+        private Rectangle desktop, primary;
+
+        internal Router(IntPtr[] windows, PlayerProfile[] profiles)
+        {
+            uint message = Native.RegisterWindowMessage("TimeCrisis5.LocalCoop.Input.v1");
+            if (message == 0) throw new Win32Exception(Marshal.GetLastWin32Error());
+            if (windows.Length == 2) layout = Desktop.GetCabinetBounds();
+            cabinets = profiles.Select((profile, index) => new Cabinet(windows[index], profile, message)).ToArray();
+            RefreshDevices(true);
+            CreateHandle(new CreateParams { Caption = "Time Crisis 5 Local Input", Parent = new IntPtr(-3) });
+            Native.RegisterRawInput(Handle, true);
+            sights = profiles.Select((profile, index) => new TC5Crosshair.Program.CrosshairForm(null, IntPtr.Zero,
+                profile.SightStyle ?? (index == 0 ? "TacticalRed" : "ArcadeCyan"), profile.SightSize)).ToArray();
+            timer.Tick += delegate { UpdateStatus(); };
+            foreach (var cabinet in cabinets) cabinet.Send(1, IntPtr.Zero);
+            timer.Start();
+        }
+
+        private void RefreshDevices(bool requireBoth)
+        {
+            Device[] current = Device.Scan();
+            foreach (var cabinet in cabinets)
+            {
+                Device next = current.FirstOrDefault(device => String.Equals(device.Path, cabinet.Profile.DevicePath, StringComparison.OrdinalIgnoreCase));
+                if (requireBoth && next == null) throw new InvalidOperationException("A selected aim device is disconnected.");
+                if (next == null && cabinet.Device != null) cabinet.ReleaseAll();
+                cabinet.Device = next;
+            }
+        }
+
+        private void Unclip()
+        {
+            if (clippedWindow == IntPtr.Zero) return;
+            Native.ClipCursor(ref previousClip);
+            clippedWindow = IntPtr.Zero;
+        }
+
+        private void SetCabinetOrder(bool active)
+        {
+            // Raise the pair together during play, then return both windows to
+            // the normal desktop stack as soon as the player switches apps.
+            var order = new IntPtr(active ? -1 : -2);
+            foreach (var cabinet in cabinets)
+                if (Native.IsWindow(cabinet.Window)) Native.SetWindowPos(cabinet.Window, order, 0, 0, 0, 0, 0x4013);
+        }
+
+        private bool UpdateStatus()
+        {
+            if (cabinets.Any(cabinet => !Native.IsWindow(cabinet.Window)))
+            {
+                Application.ExitThread();
+                return false;
+            }
+            int now = Environment.TickCount;
+            if (unchecked(now - lastAttach) >= 250)
+            {
+                for (int index = 0; index < cabinets.Length; index++)
+                {
+                    Cabinet cabinet = cabinets[index];
+                    if (!Desktop.IsCabinetReady(cabinet.Window)) cabinet.Send(1, IntPtr.Zero);
+                    else if (layout != null && !Native.IsIconic(cabinet.Window) && Native.ClientBounds(cabinet.Window) != layout[index])
+                        Desktop.PlaceCabinet(cabinet.Window, layout[index]);
+                }
+                lastAttach = now;
+            }
+            IntPtr foreground = Native.GetForegroundWindow();
+            bool canRoute = cabinets.Any(cabinet => cabinet.Window == foreground) &&
+                cabinets.All(cabinet => !Native.IsIconic(cabinet.Window) && Desktop.IsCabinetReady(cabinet.Window));
+            if (!canRoute)
+            {
+                if (routing)
+                {
+                    foreach (var cabinet in cabinets) cabinet.ReleaseAll();
+                    foreach (var sight in sights) sight.HideSprite();
+                    heldModifiers.Clear();
+                    Unclip();
+                    if (layout != null) SetCabinetOrder(false);
+                }
+                routing = false;
+                lastPoll = 0;
+                return false;
+            }
+            if (!routing && layout != null) SetCabinetOrder(true);
+            routing = true;
+            routedForeground = foreground;
+            long timestamp = Stopwatch.GetTimestamp();
+            double seconds = lastPoll == 0 ? 0 : Math.Min(0.05, (timestamp - lastPoll) / (double)Stopwatch.Frequency);
+            lastPoll = timestamp;
+            for (int index = 0; index < cabinets.Length; index++)
+            {
+                Cabinet cabinet = cabinets[index];
+                cabinet.Bounds = Native.ClientBounds(cabinet.Window);
+                cabinet.PollGamepad(now, seconds);
+                cabinet.FlushAim();
+                if (cabinet.UsesVectorSight && cabinet.SightVisible && cabinet.Bounds.Width > 0)
+                    sights[index].ShowSprite(cabinet.SightPosition, cabinet.Bounds.Height, keepAboveCabinet: true);
+                else sights[index].HideSprite();
+            }
+            if (layout == null) return true;
+            primary = Screen.PrimaryScreen.Bounds;
+            desktop = SystemInformation.VirtualScreen;
+            Rectangle bounds = cabinets[0].Window == foreground ? cabinets[0].Bounds : cabinets[1].Bounds;
+            if (clippedWindow != foreground || bounds != clippedBounds)
+            {
+                Unclip();
+                if (!bounds.IsEmpty && Native.GetClipCursor(out previousClip))
+                {
+                    var target = new Native.Rect { Left = bounds.Left, Top = bounds.Top, Right = bounds.Right, Bottom = bounds.Bottom };
+                    if (Native.ClipCursor(ref target))
+                    {
+                        clippedWindow = foreground;
+                        clippedBounds = bounds;
+                    }
+                }
+            }
+            return true;
+        }
+
+        private int Modifiers
+        {
+            get
+            {
+                return (heldModifiers.Contains(160) || heldModifiers.Contains(161) ? 1 : 0) |
+                    (heldModifiers.Contains(162) || heldModifiers.Contains(163) ? 2 : 0) |
+                    (heldModifiers.Contains(164) || heldModifiers.Contains(165) ? 4 : 0);
+            }
+        }
+
+        private void Keyboard(IntPtr handle)
+        {
+            Native.KeyboardPacket packet;
+            uint size = (uint)Marshal.SizeOf(typeof(Native.KeyboardPacket));
+            if (Native.GetRawInputData(handle, RawInputUiCommand.RID_INPUT, out packet, ref size, Native.HeaderSize) == UInt32.MaxValue) return;
+            int key = packet.Key;
+            bool down = (packet.Flags & 1) == 0;
+            int extended = (packet.Flags & 2) == 0 ? 0 : 1;
+            if (key == 16) key = packet.MakeCode == 0x36 ? 161 : 160;
+            if (key == 17) key = 162 + extended;
+            if (key == 18) key = 164 + extended;
+            if (key >= 160 && key <= 165)
+            {
+                if (down) heldModifiers.Add(key); else heldModifiers.Remove(key);
+                return;
+            }
+            foreach (var cabinet in cabinets) cabinet.Key(key, Modifiers, down);
+        }
+
+        private void Mouse(Cabinet cabinet, IntPtr handle)
+        {
+            RawInputDataMouse packet;
+            if (!Native.ReadMouse(handle, out packet)) return;
+            RawMouse mouse = packet.data;
+            bool relative = ((int)mouse.usFlags & 1) == 0;
+            Rectangle area = ((int)mouse.usFlags & 2) == 0 ? primary : desktop;
+            cabinet.PointAt(mouse.lLastX, mouse.lLastY, area, relative);
+            int buttons = (int)mouse.usButtonFlags;
+            for (int index = 0; index < MouseKeys.Length; index++)
+            {
+                if ((buttons & (1 << (index * 2))) != 0) cabinet.Key(MouseKeys[index], Modifiers, true);
+                if ((buttons & (2 << (index * 2))) != 0) cabinet.Key(MouseKeys[index], Modifiers, false);
+            }
+        }
+
+        private static int HidAxis(int value, int minimum, int maximum)
+        {
+            return (int)Math.Round((value - (double)minimum) * 65535.0 / (maximum - (double)minimum));
+        }
+
+        private void LightGun(Cabinet cabinet, IntPtr handle)
+        {
+            var controller = cabinet.Device.Controller;
+            controller.ProcessRawInputData(handle);
+            if (controller.Axis_X_Max > controller.Axis_X_Min && controller.Axis_Y_Max > controller.Axis_Y_Min)
+                cabinet.PointAt(HidAxis(controller.Computed_X, controller.Axis_X_Min, controller.Axis_X_Max),
+                    HidAxis(controller.Computed_Y, controller.Axis_Y_Min, controller.Axis_Y_Max), primary, false);
+            bool[] buttons = controller.Hid_Buttons;
+            for (int index = 0; buttons != null && index < Math.Min(buttons.Length, MouseKeys.Length); index++)
+                cabinet.Key(MouseKeys[index], Modifiers, buttons[index]);
+        }
+
+        protected override void WndProc(ref Message message)
+        {
+            if (message.Msg == 0xFE) RefreshDevices(false);
+            if (message.Msg == 0xFF && ((routing && Native.GetForegroundWindow() == routedForeground) || UpdateStatus()))
+            {
+                RawInputHeader header;
+                if (Native.ReadHeader(message.LParam, out header))
+                {
+                    if (header.dwType == RawInputDeviceType.RIM_TYPEKEYBOARD) Keyboard(message.LParam);
+                    else foreach (var cabinet in cabinets)
+                    {
+                        if (cabinet.Device == null || cabinet.Device.Controller == null || cabinet.Device.Controller.DeviceHandle != header.hDevice) continue;
+                        if (header.dwType == RawInputDeviceType.RIM_TYPEMOUSE) Mouse(cabinet, message.LParam);
+                        else LightGun(cabinet, message.LParam);
+                        break;
+                    }
+                }
+            }
+            base.WndProc(ref message);
+        }
+
+        public void Dispose()
+        {
+            timer.Dispose();
+            foreach (var cabinet in cabinets) cabinet.ReleaseAll();
+            foreach (var sight in sights) sight.Dispose();
+            Unclip();
+            if (routing && layout != null) SetCabinetOrder(false);
+            DestroyHandle();
+        }
+    }
+
+    internal static class Program
+    {
+        [STAThread]
+        private static int Main(string[] args)
+        {
+            if (args.Length != 4) return 2;
+            try
+            {
+                Native.SetThreadDpiAwarenessContext(new IntPtr(-4));
+                Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);
+                var windows = new[] { new IntPtr(Int64.Parse(args[0], CultureInfo.InvariantCulture)),
+                    new IntPtr(Int64.Parse(args[1], CultureInfo.InvariantCulture)) }.Where(window => window != IntPtr.Zero).ToArray();
+                var profiles = new JavaScriptSerializer().Deserialize<PlayerProfile[]>(File.ReadAllText(args[2]));
+                if (windows.Length == 0 || profiles.Length != windows.Length ||
+                    (profiles.Length == 2 && String.Equals(profiles[0].DevicePath, profiles[1].DevicePath, StringComparison.OrdinalIgnoreCase)))
+                    throw new InvalidOperationException("Choose a different aim device for each player.");
+                using (var router = new Router(windows, profiles)) Application.Run();
+                return 0;
+            }
+            catch (Exception error)
+            {
+                File.WriteAllText(args[3], error.ToString());
+                return 1;
+            }
+        }
+    }
+}

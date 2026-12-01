@@ -1,0 +1,222 @@
+﻿function Copy-TC5CabinetFiles([string]$Target, [string]$Source, [string[]]$Extensions) {
+    $destination = Join-Path $Target $Source
+    $origin = Join-Path $script:TC5Root $Source
+    [void][IO.Directory]::CreateDirectory($destination)
+    foreach ($file in Get-ChildItem -LiteralPath $origin -File) {
+        if ($file.Extension -notin $Extensions) { continue }
+        $copy = Join-Path $destination $file.Name
+        if ([IO.File]::Exists($copy)) {
+            $existing = [IO.FileInfo]::new($copy)
+            if ($existing.IsReadOnly) { $existing.IsReadOnly = $false }
+            if ($existing.Length -eq $file.Length -and $existing.LastWriteTimeUtc -eq $file.LastWriteTimeUtc) { continue }
+        }
+        [IO.File]::Copy($file.FullName, $copy, $true)
+        [IO.FileInfo]::new($copy).IsReadOnly = $false
+    }
+}
+
+function New-TC5LocalCabinet([string]$Cabinet, $Settings) {
+    foreach ($folder in 'SV', 'TC5\Engine', 'TC5\TimeCrisisGame') {
+        [void][IO.Directory]::CreateDirectory((Join-Path $Cabinet $folder))
+    }
+    foreach ($folder in 'Data', 'TC5\Engine\Localization', 'TC5\Engine\Shaders',
+        'TC5\TimeCrisisGame\CookedPC', 'TC5\TimeCrisisGame\Localization', 'TC5\TimeCrisisGame\Movies', 'TC5\TimeCrisisGame\Splash') {
+        $source = Join-Path $script:TC5Root $folder
+        $target = Join-Path $Cabinet $folder
+        $item = Get-Item -LiteralPath $target -ErrorAction SilentlyContinue
+        if (-not $item) {
+            [void](New-Item -ItemType Junction -Path $target -Target $source)
+        } elseif ($item.LinkType -ne 'Junction' -or $item.Target -ne $source) {
+            throw "The co-op game folder points to another installation. Check $target."
+        }
+    }
+    Copy-TC5CabinetFiles $Cabinet '.' @('.dll', '.pem', '.xml', '.cnf')
+    Copy-TC5CabinetFiles $Cabinet 'TC5\Binaries\Win64' @('.dll', '.exe', '.config')
+    Copy-TC5CabinetFiles $Cabinet 'TC5\Engine\Config' @('.ini')
+    Copy-TC5CabinetFiles $Cabinet 'TC5\TimeCrisisGame\Config' @('.ini')
+    Copy-TC5CabinetFiles $Cabinet 'TC5\TimeCrisisGame' @('.txt')
+    $privateSettings = [ordered]@{}
+    foreach ($key in $Settings.Keys) { $privateSettings[$key] = $Settings[$key] }
+    $privateSettings.Fullscreen = $false
+    $privateSettings.CrosshairMode = 'HD4K'
+    $privateSettings.Bindings = Get-TC5RoutedBindings
+    Set-TC5EngineSettings $privateSettings $Cabinet -Portable
+}
+function Initialize-TC5LocalInput {
+    if ('TC5LocalCoop.Device' -as [type]) { return }
+    Add-Type -LiteralPath (Join-Path $script:TC5Root 'Input\DsCore.dll')
+    [void][Reflection.Assembly]::LoadFrom((Join-Path $script:TC5Root 'Input\TC5LocalInput.exe'))
+}
+
+function Assert-TC5LocalProfiles($Players, [switch]$ForLaunch) {
+    $keyboard = @{}
+    $selected = @{}
+    foreach ($side in 'P1', 'P2') {
+        $profile = $Players[$side]
+        if (-not $profile -or @($profile.Bindings.Values | Sort-Object -Unique).Count -ne $script:TC5Actions.Count) {
+            throw "$side needs a different binding for every control."
+        }
+        foreach ($action in $script:TC5Actions.Keys) {
+            $binding = $profile.Bindings[$action]
+            if (-not (Test-TC5Binding $action $binding)) { throw "Invalid binding for $side $action." }
+            if ($binding -match 'MouseButton2?$') { continue }
+            if ($keyboard.ContainsKey($binding)) { throw "The keyboard binding $binding is shared. Choose a different key for $side $action." }
+            $keyboard[$binding] = $side
+        }
+        if ($profile.DevicePath) {
+            if ($profile.DevicePath -like 'XInput:*') { Assert-TC5GamepadProfile $profile }
+            if ($selected.ContainsKey($profile.DevicePath)) { throw 'Choose a different aim device for each player.' }
+            $selected[$profile.DevicePath] = $side
+        } elseif ($ForLaunch) { throw "Choose an aim device for $side under Aim & Controls." }
+    }
+    if ($ForLaunch) {
+        Initialize-TC5LocalInput
+        $available = @([TC5LocalCoop.Device]::Scan() | ForEach-Object Path)
+        foreach ($device in $selected.Keys) {
+            if ($device -notin $available) { throw "The aim device for $($selected[$device]) is disconnected. Choose an available device in Settings." }
+        }
+    }
+}
+
+function Start-TC5InputRouter([IntPtr[]]$Windows, [object[]]$Profiles, [string]$ProfileFile, [string]$ErrorPath) {
+    $routerPath = Join-Path $script:TC5Root 'Input\TC5LocalInput.exe'
+    [IO.File]::Delete($ErrorPath)
+    Write-TC5File $ProfileFile ([Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -InputObject $Profiles -Depth 4)))
+    $start = [Diagnostics.ProcessStartInfo]::new($routerPath)
+    $start.UseShellExecute = $false
+    $start.CreateNoWindow = $true
+    $start.WorkingDirectory = Split-Path -Parent $routerPath
+    $second = if ($Windows.Count -eq 2) { $Windows[1].ToInt64() } else { 0 }
+    $start.Arguments = '{0} {1} "{2}" "{3}"' -f $Windows[0].ToInt64(),$second,$ProfileFile,$ErrorPath
+    $router = [Diagnostics.Process]::Start($start)
+    if (-not $router) { throw 'Windows did not start the input router.' }
+    return $router
+}
+
+function Wait-TC5CabinetWindow($Game) {
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        $Game.Refresh()
+        if ($Game.HasExited) { throw ('A co-op cabinet exited with code 0x{0:X8}.' -f $Game.ExitCode) }
+        if ($Game.MainWindowHandle -ne [IntPtr]::Zero -and $Game.MainWindowTitle -like 'TimeCrisis Game*') {
+            return $Game.MainWindowHandle
+        }
+        Start-Sleep -Milliseconds 100
+    } while ($timer.Elapsed.TotalSeconds -lt 60)
+    throw 'A co-op cabinet did not create its game window.'
+}
+
+function Start-TC5LocalGame($Settings, $LauncherWindow) {
+    $gate = Enter-TC5Session
+    $restart = $false
+    $games = [Collections.Generic.List[Diagnostics.Process]]::new()
+    $router = $null
+    $logReady = $false
+    $profileFile = $null
+    try {
+        Assert-TC5NotRunning
+        Assert-TC5PauseBindings $Settings
+        Assert-TC5LocalProfiles $Settings.LocalPlayers -ForLaunch
+        $gameDir = Split-Path -Parent $script:TC5GamePath
+        $shimPath = Join-Path $gameDir 'd3d9.dll'
+        if (-not [IO.File]::Exists($shimPath)) { throw "Missing file: $shimPath" }
+        if ((Get-TC5FileSHA256 $script:TC5GamePath) -ne $script:TC5GameHash) { throw 'This game executable does not support local co-op.' }
+        Initialize-TC5WindowActivation
+        $launchForeground = [TC5WindowActivation]::GetForegroundWindow()
+        $layout = [TC5LocalCoop.Desktop]::GetCabinetBounds()
+        $width = $layout[0].Width
+        $height = $layout[0].Height
+        $cabinetSettings = [ordered]@{}
+        foreach ($key in $Settings.Keys) { $cabinetSettings[$key] = $Settings[$key] }
+        $cabinetSettings.Resolution = "${width}x${height}"
+
+        $logDir = Split-Path -Parent $script:TC5LogPath
+        [void][IO.Directory]::CreateDirectory($logDir)
+        [IO.File]::WriteAllText($script:TC5LogPath, '')
+        $logReady = $true
+        $routerError = Join-Path $logDir 'latest-local-input-error.log'
+        [IO.File]::Delete($routerError)
+        $localRoot = Join-Path $script:TC5Root 'LocalCoop'
+        $profileFile = Join-Path $localRoot 'session-input.json'
+        $windows = @()
+
+        foreach ($side in 1, 2) {
+            $cabinet = Join-Path $localRoot "Player$side"
+            New-TC5LocalCabinet $cabinet $cabinetSettings
+            $working = Join-Path $cabinet 'TC5\Binaries\Win64'
+            $exe = Join-Path $working ([IO.Path]::GetFileName($script:TC5GamePath))
+            $start = [Diagnostics.ProcessStartInfo]::new($exe)
+            $start.UseShellExecute = $false
+            $start.WorkingDirectory = $working
+            $net = if ($side -eq 1) { '1' } else { '127.0.0.1' }
+            $start.Arguments = '-NOHOMEDIR -NOINI -NOSPLASH -Windowed -Language={0} -VoiceLanguage="{1}" -ResX={2} -ResY={3} -playside={4} -NetCoopHost={5}' -f $Settings.TextLanguage,$Settings.VoiceLanguage,$width,$height,$side,$net
+            $start.EnvironmentVariables['OPENSSL_CONF'] = Join-Path $cabinet 'openssl.cnf'
+            $start.EnvironmentVariables['__COMPAT_LAYER'] = 'WIN8RTM HIGHDPIAWARE'
+            $start.EnvironmentVariables['TC5_LOCAL_COOP'] = '1'
+            $start.EnvironmentVariables['TC5_PAUSE_KEY'] = [string]$script:TC5PauseKeys[$settings.PauseKey]
+            $start.EnvironmentVariables['TC5_FREE_PLAY'] = if ($Settings.FreePlay) { '1' } else { '0' }
+            $start.EnvironmentVariables['TC5_BORDERLESS'] = '0'
+            $start.EnvironmentVariables['TC5_MOUSE_COMPAT'] = '0'
+            $start.EnvironmentVariables['TC5_HARD_MODE'] = if ($Settings.HardMode) { '1' } else { '0' }
+            $start.EnvironmentVariables['TC5_ARCADE_DIFFICULTY'] = [string]([Array]::IndexOf($script:TC5Choices.Difficulty, $Settings.Difficulty) - 1)
+            $start.EnvironmentVariables['TC5_HARD_MODE_LOG'] = Join-Path $logDir "latest-hard-mode-p$side.log"
+            [IO.File]::Delete($start.EnvironmentVariables['TC5_HARD_MODE_LOG'])
+            $game = [Diagnostics.Process]::Start($start)
+            if (-not $game) { throw "Windows did not start Player $side." }
+            $games.Add($game)
+            $window = Wait-TC5CabinetWindow $game
+            $windows += $window
+            Write-TC5Log "Local co-op P$side started with PID $($game.Id)."
+        }
+
+        $router = Start-TC5InputRouter $windows @($Settings.LocalPlayers.P1, $Settings.LocalPlayers.P2) $profileFile $routerError
+
+        $timer = [Diagnostics.Stopwatch]::StartNew()
+        while (-not [TC5LocalCoop.Desktop]::CabinetsReady($windows[0], $windows[1])) {
+            if ($router.HasExited -or $games[0].HasExited -or $games[1].HasExited) {
+                throw "Local co-op stopped during startup. Check $routerError for input errors."
+            }
+            if ($timer.Elapsed.TotalSeconds -ge 60) { throw 'The local co-op controls did not attach to both game windows.' }
+            Start-Sleep -Milliseconds 100
+        }
+        if ([TC5WindowActivation]::GetForegroundWindow() -eq $launchForeground) {
+            [void][TC5WindowActivation]::SetForegroundWindow($windows[0])
+        }
+        Close-TC5LauncherWindow $LauncherWindow
+        Write-TC5Log "Local co-op ready. Two ${width}x${height} cabinets."
+        $pauseState = New-TC5PauseState $Settings $games.ToArray() $windows
+        while (-not ($games[0].HasExited -or $games[1].HasExited)) {
+            $action = Invoke-TC5PausePoll $pauseState
+            if ($action -in 'Quit','Restart') {
+                $restart = $action -eq 'Restart'
+                foreach ($game in $games) {
+                    if (-not $game.HasExited) { [void]$game.CloseMainWindow() }
+                }
+                $pauseState.Disabled = $true
+            }
+            if (-not $router.WaitForExit(25)) { continue }
+            if ($router.ExitCode -ne 0) { throw "Local co-op input stopped. Check $routerError." }
+            break
+        }
+        Write-TC5Log 'Local co-op session closed.'
+    } catch {
+        if ($logReady) { Write-TC5Log $_.Exception.Message }
+        throw
+    } finally {
+        try {
+            foreach ($game in $games) {
+                if (-not $game.HasExited) { [void]$game.CloseMainWindow() }
+            }
+            foreach ($game in $games) {
+                if (-not $game.WaitForExit(20000)) { $game.Kill(); $game.WaitForExit() }
+                $game.Dispose()
+            }
+            if ($router) {
+                if (-not $router.WaitForExit(1500)) { $router.Kill(); $router.WaitForExit() }
+                $router.Dispose()
+            }
+            if ($profileFile) { [IO.File]::Delete($profileFile) }
+        } finally { Exit-TC5Session $gate }
+    }
+    if ($restart) { Start-TC5Game (Get-TC5Settings) }
+}

@@ -1,0 +1,403 @@
+[
+  {
+    "path": "DemulShooterX64/DemulShooterWindowX64.cs",
+    "sha256": "e78d072c66f74579d928d31240060c4d79b5128ecc73235d134ce9797ec25203",
+    "edits": [
+      {
+        "start": 7,
+        "count": 1,
+        "lines": []
+      },
+      {
+        "start": 54,
+        "count": 1,
+        "lines": [
+          "        private Game_Es3Tc5 _Game;",
+          "        private readonly bool _cursorAim;",
+          "        private System.Windows.Forms.Timer _cursorTimer;"
+        ]
+      },
+      {
+        "start": 70,
+        "count": 1,
+        "lines": [
+          "        public DemulShooterWindowX64(string[] Args, bool isVerbose, bool isTrace, bool cursorAim)"
+        ]
+      },
+      {
+        "start": 72,
+        "count": 0,
+        "lines": [
+          "            _cursorAim = cursorAim;"
+        ]
+      },
+      {
+        "start": 277,
+        "count": 2,
+        "lines": [
+          "                _Game = new Game_Es3Tc5(\"tc5\");",
+          "                _Game.OnGameHooked += new Game.GameHookedHandler(OnGameHooked);",
+          "                if (_cursorAim)"
+        ]
+      },
+      {
+        "start": 280,
+        "count": 231,
+        "lines": [
+          "                    _cursorTimer = new System.Windows.Forms.Timer { Interval = 10 };",
+          "                    _cursorTimer.Tick += (sender, e) => _Game.UpdateCursorAim();",
+          "                    _cursorTimer.Start();",
+          "                }                "
+        ]
+      },
+      {
+        "start": 632,
+        "count": 1,
+        "lines": [
+          "                        if (!_cursorAim) ProcessRawInputMessage(lParam);"
+        ]
+      },
+      {
+        "start": 870,
+        "count": 0,
+        "lines": [
+          "            try",
+          "            {",
+          "                string path = System.IO.Path.GetFullPath(System.IO.Path.Combine(",
+          "                    AppDomain.CurrentDomain.BaseDirectory, \"..\", \"Logs\", \"latest-input.log\"));",
+          "                System.IO.Directory.CreateDirectory(System.IO.Path.GetDirectoryName(path));",
+          "                System.IO.File.WriteAllText(path, DateTime.Now.ToString(\"s\") + \"  Time Crisis 5 input attached (\" + (_cursorAim ? \"Windows cursor\" : \"raw device\") + \").\" + Environment.NewLine);",
+          "            }",
+          "            catch (System.IO.IOException) { }",
+          "            catch (UnauthorizedAccessException) { }",
+          ""
+        ]
+      },
+      {
+        "start": 898,
+        "count": 0,
+        "lines": [
+          "            if (_cursorTimer != null)",
+          "            {",
+          "                _cursorTimer.Stop();",
+          "                _cursorTimer.Dispose();",
+          "                _cursorTimer = null;",
+          "            }"
+        ]
+      },
+      {
+        "start": 948,
+        "count": 0,
+        "lines": [
+          "            // Set the aim before the button message reaches the game.",
+          "            long message = wParam.ToInt64();",
+          "            if (_cursorAim && nCode >= 0 && lParam != IntPtr.Zero &&",
+          "                (message == Win32Define.WM_LBUTTONDOWN || message == Win32Define.WM_MOUSEMOVE))",
+          "            {",
+          "                var input = (MSLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(MSLLHOOKSTRUCT));",
+          "                _Game?.UpdateCursorAim(input.pt, message == Win32Define.WM_LBUTTONDOWN);",
+          "            }"
+        ]
+      }
+    ]
+  },
+  {
+    "path": "DemulShooterX64/DemulShooterX64.csproj",
+    "sha256": "ff799140abbe3cfcdd3194000412da0b795e5b1704681b9a97e4435209a51e16",
+    "edits": [
+      {
+        "start": 74,
+        "count": 21,
+        "lines": []
+      },
+      {
+        "start": 96,
+        "count": 5,
+        "lines": [
+          "    <Compile Include=\"Games\\TC5CursorResponse.cs\" />"
+        ]
+      },
+      {
+        "start": 102,
+        "count": 13,
+        "lines": []
+      },
+      {
+        "start": 127,
+        "count": 4,
+        "lines": [
+          "    <Reference Include=\"DsCore\"><HintPath>lib\\DsCore.dll</HintPath><Private>True</Private></Reference>"
+        ]
+      }
+    ]
+  },
+  {
+    "path": "DemulShooterX64/Games/Game_Es3Tc5.cs",
+    "sha256": "649877310165a7ddd4f4a913a185e54e4f30d196e7929e0d689ee06358ddd2e3",
+    "edits": [
+      {
+        "start": 10,
+        "count": 0,
+        "lines": [
+          "using TC5Input;"
+        ]
+      },
+      {
+        "start": 29,
+        "count": 0,
+        "lines": [
+          "        private int _cursorX = -1, _cursorY = -1;",
+          "        private int _cursorWidth, _cursorHeight;",
+          "        private readonly long[] _cursorAxes = new long[4];",
+          "        private readonly byte[] _cursorAxisBytes = new byte[4 * sizeof(long)];",
+          "        private int _aimReports;",
+          "        private long _preserveShotAimUntil;",
+          "        private static readonly bool VerifyInput = Environment.GetEnvironmentVariable(\"TC5_INPUT_DIAGNOSTICS\") == \"1\";"
+        ]
+      },
+      {
+        "start": 32,
+        "count": 2,
+        "lines": []
+      },
+      {
+        "start": 42,
+        "count": 21,
+        "lines": []
+      },
+      {
+        "start": 67,
+        "count": 1,
+        "lines": []
+      },
+      {
+        "start": 69,
+        "count": 2,
+        "lines": []
+      },
+      {
+        "start": 121,
+        "count": 4,
+        "lines": []
+      },
+      {
+        "start": 134,
+        "count": 1,
+        "lines": []
+      },
+      {
+        "start": 168,
+        "count": 31,
+        "lines": []
+      },
+      {
+        "start": 201,
+        "count": 29,
+        "lines": [
+          "            return _ProcessHandle != IntPtr.Zero;"
+        ]
+      },
+      {
+        "start": 231,
+        "count": 2,
+        "lines": []
+      },
+      {
+        "start": 239,
+        "count": 3,
+        "lines": [
+          "            SetHackAxis();"
+        ]
+      },
+      {
+        "start": 243,
+        "count": 3,
+        "lines": [
+          "            UInt64 aTest = (UInt64)_TargetProcess_MemoryBaseAddress + GUN_MAX_X_OFFSET;",
+          "            byte[] buffer = ReadBytes((IntPtr)aTest, 4);",
+          "            WriteBytes((IntPtr)(_Standalone_Axis_CaveAddress + _STANDALONE_MAXX_OFFSET), buffer);"
+        ]
+      },
+      {
+        "start": 247,
+        "count": 15,
+        "lines": [
+          "            aTest = (UInt64)_TargetProcess_MemoryBaseAddress + GUN_MAX_Y_OFFSET;",
+          "            buffer = ReadBytes((IntPtr)aTest, 4);",
+          "            WriteBytes((IntPtr)(_Standalone_Axis_CaveAddress + _STANDALONE_MAXY_OFFSET), buffer);",
+          "            Logger.WriteLog(\"Inputs ready.\");"
+        ]
+      },
+      {
+        "start": 351,
+        "count": 306,
+        "lines": []
+      },
+      {
+        "start": 664,
+        "count": 1,
+        "lines": [
+          "        public override void SendInput(PlayerSettings player)"
+        ]
+      },
+      {
+        "start": 666,
+        "count": 1,
+        "lines": [
+          "            if (player.ID == 1)",
+          "                WriteAim(player.RIController.Computed_X, player.RIController.Computed_Y);",
+          "        }",
+          "",
+          "        internal void UpdateCursorAim()",
+          "        {",
+          "            POINT point;",
+          "            if (Win32API.GetCursorPos(out point))",
+          "                UpdateCursorAim(point);",
+          "        }",
+          "",
+          "        internal void UpdateCursorAim(POINT point, bool triggerDown = false)",
+          "        {",
+          "            long now = Stopwatch.GetTimestamp();",
+          "            if ((!triggerDown && now < _preserveShotAimUntil) ||",
+          "                !_ProcessHooked || _TargetProcess == null || _TargetProcess.HasExited)",
+          "                return;",
+          "",
+          "            IntPtr active = Win32API.GetForegroundWindow();",
+          "            uint owner;",
+          "            if (active == IntPtr.Zero || Win32API.GetWindowThreadProcessId(active, out owner) == 0 ||",
+          "                owner != (uint)_TargetProcess.Id)",
+          "                return;",
+          "",
+          "            Rect client = new Rect();",
+          "            if (!Win32API.ScreenToClient(active, ref point) || !Win32API.GetClientRect(active, ref client))",
+          "                return;",
+          "",
+          "            int width = client.Right - client.Left;",
+          "            int height = client.Bottom - client.Top;",
+          "            if (point.X < 0 || point.Y < 0 || point.X >= width || point.Y >= height)",
+          "                return;",
+          "            int x = TC5CursorResponse.MapAxis(point.X, width);",
+          "            int y = TC5CursorResponse.MapAxis(point.Y, height);",
+          "            if (!triggerDown && x == _cursorX && y == _cursorY && width == _cursorWidth && height == _cursorHeight)",
+          "                return;",
+          "",
+          "            // The game clamps against the live viewport. Windows can resize",
+          "            // the client after startup even when the requested resolution is unchanged.",
+          "            _cursorAxes[0] = x;",
+          "            _cursorAxes[1] = y;",
+          "            _cursorAxes[2] = width;",
+          "            _cursorAxes[3] = height;",
+          "            Buffer.BlockCopy(_cursorAxes, 0, _cursorAxisBytes, 0, _cursorAxisBytes.Length);",
+          "            bool updated = WriteBytes((IntPtr)(_Standalone_Axis_CaveAddress + _STANDALONE_X_OFFSET), _cursorAxisBytes);",
+          "            if (updated)"
+        ]
+      },
+      {
+        "start": 668,
+        "count": 2,
+        "lines": [
+          "                _cursorX = x;",
+          "                _cursorY = y;",
+          "                _cursorWidth = width;",
+          "                _cursorHeight = height;",
+          "                // The game samples its aim on the next frame after receiving the button.",
+          "                if (triggerDown)",
+          "                    _preserveShotAimUntil = now + Stopwatch.Frequency / 20;",
+          "            }",
+          "            if (VerifyInput && _aimReports++ < 8)",
+          "            {",
+          "                string line = String.Format(\"Aim {0}, {1} at {2}x{3}, applied={4}{5}\", x, y, width, height, updated, triggerDown ? \" (trigger)\" + Environment.NewLine : Environment.NewLine);",
+          "                string log = System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory, \"..\", \"Logs\", \"latest-input.log\");",
+          "                try { System.IO.File.AppendAllText(log, line); }",
+          "                catch (System.IO.IOException) { }",
+          "            }",
+          "        }"
+        ]
+      },
+      {
+        "start": 671,
+        "count": 40,
+        "lines": [
+          "        private bool WriteAim(int x, int y)",
+          "        {",
+          "            return WriteBytes((IntPtr)(_Standalone_Axis_CaveAddress + _STANDALONE_X_OFFSET), BitConverter.GetBytes(x))",
+          "                && WriteBytes((IntPtr)(_Standalone_Axis_CaveAddress + _STANDALONE_Y_OFFSET), BitConverter.GetBytes(y));"
+        ]
+      },
+      {
+        "start": 754,
+        "count": 21,
+        "lines": []
+      },
+      {
+        "start": 798,
+        "count": 1,
+        "lines": [
+          "                    if (P1_Ammo == _P1_LastAmmo - 1)"
+        ]
+      }
+    ]
+  },
+  {
+    "path": "DemulShooterX64/Program.cs",
+    "sha256": "b197a02a845c610470d934ab492628d9fc148d748df3fc58a88f3a034e4d7fbc",
+    "edits": [
+      {
+        "start": 3,
+        "count": 2,
+        "lines": []
+      },
+      {
+        "start": 8,
+        "count": 1,
+        "lines": [
+          "    internal static class Program"
+        ]
+      },
+      {
+        "start": 10,
+        "count": 6,
+        "lines": []
+      },
+      {
+        "start": 17,
+        "count": 1,
+        "lines": [
+          "        private static extern bool SetProcessDpiAwarenessContext(IntPtr context);"
+        ]
+      },
+      {
+        "start": 19,
+        "count": 3,
+        "lines": [
+          "        [STAThread]",
+          "        private static int Main(string[] args)",
+          "        {",
+          "            bool cursorAim = args.Length == 3 && string.Equals(args[2], \"-cursor\", StringComparison.OrdinalIgnoreCase);",
+          "            if ((!cursorAim && args.Length != 2) ||",
+          "                !string.Equals(args[0], \"-target=es3\", StringComparison.OrdinalIgnoreCase) ||",
+          "                !string.Equals(args[1], \"-rom=tc5\", StringComparison.OrdinalIgnoreCase))",
+          "                return 2;"
+        ]
+      },
+      {
+        "start": 23,
+        "count": 1,
+        "lines": [
+          "            try { SetProcessDpiAwarenessContext(new IntPtr(-4)); }",
+          "            catch (EntryPointNotFoundException) { }"
+        ]
+      },
+      {
+        "start": 25,
+        "count": 311,
+        "lines": [
+          "            Application.EnableVisualStyles();",
+          "            Application.SetCompatibleTextRenderingDefault(false);",
+          "            Application.Run(new DemulShooterWindowX64(args, false, false, cursorAim));",
+          "            return 0;"
+        ]
+      }
+    ]
+  }
+]

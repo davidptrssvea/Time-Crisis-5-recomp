@@ -1,0 +1,5 @@
+EXPORTS
+    Direct3DCreate9=CreateGameDirect3D9
+    D3DPERF_BeginEvent=BeginD3D9Event
+    D3DPERF_EndEvent=EndD3D9Event
+    D3DPERF_SetOptions=SetD3D9PerfOptions

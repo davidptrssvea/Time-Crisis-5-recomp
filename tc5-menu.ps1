@@ -1,0 +1,876 @@
+﻿param(
+    [ValidateSet('Menu', 'Settings', 'Play')]
+    [string]$StartMode = 'Menu'
+)
+
+$ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'tc5-settings.ps1')
+
+function Show-TC5Error($errorRecord) {
+    Add-Type -AssemblyName PresentationFramework
+    $details = $errorRecord.Exception.Message
+    $logPath = Join-Path $PSScriptRoot 'Logs\latest-error.log'
+    try {
+        [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($logPath))
+        $logText = "{0:o}`r`n{1}`r`n{2}" -f (Get-Date), $errorRecord, $errorRecord.ScriptStackTrace
+        [IO.File]::WriteAllText($logPath, $logText)
+        $details += "`r`n`r`nLog: $logPath"
+    } catch {
+        $details += "`r`n`r`nCould not write the error log. $($_.Exception.Message)"
+    }
+    [void][System.Windows.MessageBox]::Show($details, 'Time Crisis 5', 'OK', 'Error')
+}
+
+function Read-TC5MenuPadButtons {
+    $buttons = 0
+    for ($slot = 0; $slot -lt [TC5LocalCoop.Gamepad]::Slots; $slot++) {
+        $buttons = $buttons -bor [int][TC5LocalCoop.Gamepad]::ReadMenuButtons($slot)
+    }
+    return $buttons
+}
+
+function New-TC5MenuPadState {
+    @{ Armed = $false; Buttons = 0; Direction = 0; RepeatAt = 0L; Combo = $null; ComboIndex = -1 }
+}
+
+function Get-TC5MenuPadInput($window, $navigation) {
+    if (-not $window.IsActive) { $navigation.Armed = $false; return 0 }
+    $buttons = (Read-TC5MenuPadButtons) -band 0x331F
+    $pressed = $buttons -band (-bnot $navigation.Buttons)
+    $navigation.Buttons = $buttons
+    if (-not $navigation.Armed) {
+        $navigation.Armed = $buttons -eq 0
+        $navigation.Direction = 0
+        return 0
+    }
+    $direction = $buttons -band 0x000F
+    $now = [long]([Diagnostics.Stopwatch]::GetTimestamp() * 1000.0 / [Diagnostics.Stopwatch]::Frequency)
+    if ($direction -ne $navigation.Direction) {
+        $navigation.Direction = $direction
+        $navigation.RepeatAt = $now + 380
+    } elseif ($direction -and $now -ge $navigation.RepeatAt) {
+        $pressed = $pressed -bor $direction
+        $navigation.RepeatAt = $now + 105
+    }
+    return $pressed
+}
+
+function Set-TC5MenuFocus([Windows.FrameworkElement]$control) {
+    if (-not $control) { return }
+    $focus = [Action]({
+        if ($control.IsVisible -and $control.IsEnabled) { [void]$control.Focus() }
+    }.GetNewClosure())
+    [void]$control.Dispatcher.BeginInvoke([Windows.Threading.DispatcherPriority]::Loaded, $focus)
+}
+
+function Invoke-TC5MenuPadButtons([int]$pressed, [object[]]$buttons) {
+    $focused = [Windows.Input.Keyboard]::FocusedElement
+    $index = [Array]::IndexOf($buttons, $focused)
+    if ($index -lt 0) { $index = 0 }
+    if ($pressed -band [TC5LocalCoop.PadButton]::DPadUp) {
+        [void]$buttons[(($index + $buttons.Count - 1) % $buttons.Count)].Focus()
+    } elseif ($pressed -band [TC5LocalCoop.PadButton]::DPadDown) {
+        [void]$buttons[(($index + 1) % $buttons.Count)].Focus()
+    } elseif (($pressed -band [TC5LocalCoop.PadButton]::A) -and $buttons[$index].IsEnabled) {
+        $buttons[$index].RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Button]::ClickEvent))
+    }
+}
+
+function Get-TC5SettingsPadTargets([Windows.DependencyObject]$root) {
+    if (-not $root) { return }
+    if ($root -is [Windows.FrameworkElement] -and (-not $root.IsVisible -or -not $root.IsEnabled)) { return }
+    if ($root -is [Windows.Controls.Primitives.ButtonBase] -or $root -is [Windows.Controls.ComboBox] -or
+        $root -is [Windows.Controls.Slider] -or $root -is [Windows.Controls.TextBox]) {
+        if ($root.Focusable) { $root }
+        return
+    }
+    foreach ($child in [Windows.LogicalTreeHelper]::GetChildren($root)) {
+        if ($child -is [Windows.DependencyObject]) { Get-TC5SettingsPadTargets $child }
+    }
+}
+
+function Invoke-TC5SettingsPadInput([int]$pressed, $navigation) {
+    if ($localEditor.Picker) { return }
+    $back = $pressed -band [TC5LocalCoop.PadButton]::B
+    if ($bindingState.Active) {
+        if ($back) { Stop-BindingCapture }
+        return
+    }
+
+    $focus = [Windows.Input.Keyboard]::FocusedElement
+    $up = $pressed -band [TC5LocalCoop.PadButton]::DPadUp
+    $down = $pressed -band [TC5LocalCoop.PadButton]::DPadDown
+    $left = $pressed -band [TC5LocalCoop.PadButton]::DPadLeft
+    $right = $pressed -band [TC5LocalCoop.PadButton]::DPadRight
+    $accept = $pressed -band [TC5LocalCoop.PadButton]::A
+    $combo = $navigation.Combo
+    if ($combo -and $combo.IsDropDownOpen) {
+        if ($back -or $accept) {
+            if ($back) { $combo.SelectedIndex = $navigation.ComboIndex }
+            $combo.IsDropDownOpen = $false
+            [void]$combo.Focus()
+        } elseif ($up -or $down) {
+            $step = if ($up) { -1 } else { 1 }
+            $combo.SelectedIndex = [Math]::Max(0, [Math]::Min($combo.Items.Count - 1, $combo.SelectedIndex + $step))
+            if ($combo.SelectedItem -is [Windows.FrameworkElement]) { $combo.SelectedItem.BringIntoView() }
+        }
+        return
+    }
+    $navigation.Combo = $null
+    if ($back) { Show-LauncherHome; return }
+    $previousTab = $pressed -band [TC5LocalCoop.PadButton]::LeftShoulder
+    $nextTab = $pressed -band [TC5LocalCoop.PadButton]::RightShoulder
+    if ($previousTab -or $nextTab -or (($left -or $right) -and $focus -is [Windows.Controls.TabItem])) {
+        $change = if ($previousTab -or ($left -and -not $nextTab)) { -1 } else { 1 }
+        $count = $settingsTabs.Items.Count
+        $settingsTabs.SelectedIndex = ($settingsTabs.SelectedIndex + $count + $change) % $count
+        [void]$settingsTabs.SelectedItem.Focus()
+        return
+    }
+    if ($focus -isnot [Windows.FrameworkElement] -or -not $settingsView.IsKeyboardFocusWithin) {
+        [void]$settingsTabs.SelectedItem.Focus()
+        $focus = [Windows.Input.Keyboard]::FocusedElement
+    }
+
+    if (($left -or $right) -and $focus -is [Windows.Controls.Slider]) {
+        $change = if ($left) { -$focus.SmallChange } else { $focus.SmallChange }
+        $focus.Value = [Math]::Max($focus.Minimum,[Math]::Min($focus.Maximum,$focus.Value + $change))
+    } elseif (($left -or $right) -and $focus -is [Windows.Controls.ComboBox]) {
+        $step = if ($left) { -1 } else { 1 }
+        $focus.SelectedIndex = [Math]::Max(0, [Math]::Min($focus.Items.Count - 1, $focus.SelectedIndex + $step))
+    } elseif ($accept -and $focus -is [Windows.Controls.ComboBox] -and $focus.Items.Count) {
+        $navigation.Combo = $focus
+        $navigation.ComboIndex = $focus.SelectedIndex
+        $focus.IsDropDownOpen = $true
+    } elseif ($accept -and $focus -is [Windows.Controls.Primitives.ToggleButton]) {
+        $focus.IsChecked = -not $focus.IsChecked
+    } elseif ($accept -and $focus -is [Windows.Controls.Primitives.ButtonBase] -and $focus.IsEnabled) {
+        $focus.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Primitives.ButtonBase]::ClickEvent))
+    } elseif ($up -or $down -or ($accept -and $focus -is [Windows.Controls.TabItem])) {
+        $targets = @(
+            $settingsTabs.SelectedItem
+            Get-TC5SettingsPadTargets $settingsTabs.SelectedContent
+            $btnCancel, $btnSave, $btnPlay | Where-Object { $_.IsEnabled -and $_.IsVisible }
+        )
+        $index = [Array]::IndexOf($targets, $focus)
+        if ($index -lt 0) { $index = 0 }
+        $step = if ($up) { -1 } else { 1 }
+        $target = $targets[($index + $targets.Count + $step) % $targets.Count]
+        if ($target.Focus()) { $target.BringIntoView() }
+    }
+}
+
+function Initialize-TC5SettingsView {
+    $xamlPath = Join-Path $PSScriptRoot 'tc5-menu.xaml'
+    [xml]$xaml = Get-Content -LiteralPath $xamlPath -Raw -Encoding UTF8
+    $reader = [Xml.XmlNodeReader]::new($xaml)
+    try { $settingsView = [Windows.Markup.XamlReader]::Load($reader) }
+    finally { $reader.Dispose() }
+
+    # Get Controls
+    $cmbRes = $settingsView.FindName('CmbResolution')
+    $cmbRenderScale = $settingsView.FindName('CmbRenderScale')
+    $chkFullscreen = $settingsView.FindName('ChkFullscreen')
+    $chkVSync = $settingsView.FindName('ChkVSync')
+    $cmbAF = $settingsView.FindName('CmbAnisotropy')
+    $cmbAA = $settingsView.FindName('CmbAntialiasing')
+    $cmbShadows = $settingsView.FindName('CmbShadows')
+    $cmbDetail = $settingsView.FindName('CmbDetail')
+    $chkAO = $settingsView.FindName('ChkAO')
+    $chkBloom = $settingsView.FindName('ChkBloom')
+    $chkDoF = $settingsView.FindName('ChkDoF')
+    $chkMotionBlur = $settingsView.FindName('ChkMotionBlur')
+    $cmbAimMode = $settingsView.FindName('CmbAimMode')
+    $mouseSensitivity = $settingsView.FindName('MouseSensitivity')
+    $mouseSensitivityPanel = $settingsView.FindName('MouseSensitivityPanel')
+    $cmbCrosshairMode = $settingsView.FindName('CmbCrosshairMode')
+    $cmbCrosshairStyle = $settingsView.FindName('CmbCrosshairStyle')
+    $cmbCrosshairSize = $settingsView.FindName('CmbCrosshairSize')
+    $cmbPlayerSide = $settingsView.FindName('CmbPlayerSide')
+    $cmbGameMode = $settingsView.FindName('CmbGameMode')
+    $coopHostPanel = $settingsView.FindName('CoopHostPanel')
+    $coopHostAddress = $settingsView.FindName('CoopHostAddress')
+    $playerSidePanel = $settingsView.FindName('PlayerSidePanel')
+    $cmbLocalPlayer = $settingsView.FindName('CmbLocalPlayer')
+    $cmbLocalDevice = $settingsView.FindName('CmbLocalDevice')
+    $localSensitivity = $settingsView.FindName('LocalSensitivity')
+    $localSensitivityLabel = $settingsView.FindName('LocalSensitivityLabel')
+    $chkAbsoluteToWindow = $settingsView.FindName('ChkAbsoluteToWindow')
+    $deviceStatus = $settingsView.FindName('LocalDeviceStatus')
+    $identifyButton = $settingsView.FindName('BtnIdentifyDevice')
+    $chkHardMode = $settingsView.FindName('ChkHardMode')
+    $chkFreePlay = $settingsView.FindName('ChkFreePlay')
+    $chkDirectStart = $settingsView.FindName('ChkDirectStart')
+    $cmbDifficulty = $settingsView.FindName('CmbDifficulty')
+    $cmbTextLanguage = $settingsView.FindName('CmbTextLanguage')
+    $cmbVoiceLanguage = $settingsView.FindName('CmbVoiceLanguage')
+    $settingsTabs = $settingsView.FindName('SettingsTabs')
+    $btnCancel = $settingsView.FindName('BtnCancel')
+    $btnSave = $settingsView.FindName('BtnSave')
+    $btnPlay = $settingsView.FindName('BtnPlay')
+    $status = $settingsView.FindName('StatusText')
+    $btnAimDevice = $settingsView.FindName('BtnAimDevice')
+
+    function Set-ComboByTag($combo, $tagVal) {
+        foreach ($item in $combo.Items) {
+            if ("$($item.Tag)" -eq "$tagVal") {
+                $combo.SelectedItem = $item
+                return
+            }
+        }
+        if ($combo.Items.Count -gt 0) { $combo.SelectedIndex = 0 }
+    }
+
+    function Get-ComboTag($combo) {
+        if ($combo.SelectedItem) {
+            return "$($combo.SelectedItem.Tag)"
+        }
+        return ''
+    }
+
+    # Load current settings
+    $settings = Get-TC5Settings
+    $pauseKeyChoice = $settingsView.FindName('PauseKeyChoice')
+    $pauseButtonChoice = $settingsView.FindName('PauseButtonChoice')
+    foreach ($key in $script:TC5PauseKeys.Keys) {
+        $item = [Windows.Controls.ComboBoxItem]::new()
+        $item.Tag = $key
+        $item.Content = if ($key -eq 'Escape') { 'Esc' } else { $key }
+        [void]$pauseKeyChoice.Items.Add($item)
+    }
+    foreach ($button in $script:TC5GamepadButtons.Keys) {
+        $item = [Windows.Controls.ComboBoxItem]::new()
+        $item.Tag = $button
+        $item.Content = $script:TC5GamepadButtons[$button]
+        [void]$pauseButtonChoice.Items.Add($item)
+    }
+    Set-ComboByTag $pauseKeyChoice $settings.PauseKey
+    Set-ComboByTag $pauseButtonChoice $settings.PauseButton
+
+    if ($settings.Resolution -notin @($cmbRes.Items | ForEach-Object Tag)) {
+        $custom = [Windows.Controls.ComboBoxItem]::new()
+        $custom.Tag = $settings.Resolution
+        $custom.Content = $settings.Resolution -replace 'x', ' x '
+        [void]$cmbRes.Items.Add($custom)
+    }
+    Set-ComboByTag $cmbRes $settings.Resolution
+    Set-ComboByTag $cmbRenderScale "$($settings.RenderScale)"
+    $chkFullscreen.IsChecked = $settings.Fullscreen
+    $chkVSync.IsChecked = $settings.VSync
+    Set-ComboByTag $cmbAF "$($settings.Anisotropy)"
+    Set-ComboByTag $cmbAA $settings.Antialiasing
+    Set-ComboByTag $cmbShadows $settings.ShadowQuality
+    Set-ComboByTag $cmbDetail $settings.DetailLevel
+    $chkAO.IsChecked = $settings.AmbientOcclusion
+    $chkBloom.IsChecked = $settings.Bloom
+    $chkDoF.IsChecked = $settings.DepthOfField
+    $chkMotionBlur.IsChecked = $settings.MotionBlur
+    Set-ComboByTag $cmbAimMode $settings.AimMode
+    $mouseSensitivity.Value = $settings.MouseSensitivity
+    Set-ComboByTag $cmbCrosshairMode $settings.CrosshairMode
+    Set-ComboByTag $cmbCrosshairStyle $settings.CrosshairStyle
+    Set-ComboByTag $cmbCrosshairSize $settings.CrosshairSize
+    Set-ComboByTag $cmbPlayerSide "$($settings.PlayerSide)"
+    Set-ComboByTag $cmbGameMode $settings.GameMode
+    $coopHostAddress.Text = $settings.CoopHostAddress
+    $chkHardMode.IsChecked = $settings.HardMode
+    $chkFreePlay.IsChecked = $settings.FreePlay
+    $chkDirectStart.IsChecked = $settings.DirectStart
+    Set-ComboByTag $cmbDifficulty $settings.Difficulty
+    Set-ComboByTag $cmbTextLanguage $settings.TextLanguage
+    Set-ComboByTag $cmbVoiceLanguage $settings.VoiceLanguage
+
+    $bindingButtons = [ordered]@{}
+    $bindingState = @{ Values = $settings.Bindings; Solo = $settings.Bindings; Active = $null }
+    $localEditor = @{ Key = ''; Players = $settings.LocalPlayers; Devices = @(); Picker = $null; Started = [DateTime]::MinValue; Updating = $false }
+    $padState = @{ Profile = $null; Updating = $false }
+    $padPanel = $settingsView.FindName('GamepadPanel')
+    $soloPadPanel = $settingsView.FindName('SoloGamepadPanel')
+    $padDevice = $settingsView.FindName('GamepadDevice')
+    $padStick = $settingsView.FindName('GamepadStick')
+    $padSensitivity = $settingsView.FindName('GamepadSensitivity')
+    $padStatus = $settingsView.FindName('GamepadBindingStatus')
+    $padRows = $settingsView.FindName('GamepadBindingRows')
+    $padChoices = [ordered]@{}
+    $padLabels = [ordered]@{
+        Fire = 'Fire'; LeftPedal = 'Left pedal'; RightPedal = 'Right pedal'; Weapon = 'Weapon / Skip'
+        Credit = 'Credit / Start'; Crosshair = 'Toggle crosshair'; Quit = 'Quit game'
+    }
+
+    foreach ($action in $padLabels.Keys) {
+        $field = [Windows.Controls.StackPanel]::new()
+        $field.Margin = [Windows.Thickness]::new(0,0,10,0)
+        $label = [Windows.Controls.TextBlock]::new()
+        $label.Text = $padLabels[$action]
+        [void]$field.Children.Add($label)
+        $fieldChoice = [Windows.Controls.ComboBox]::new()
+        $fieldChoice.Tag = $action
+        [Windows.Automation.AutomationProperties]::SetName($fieldChoice, "Gamepad $($label.Text)")
+        if ($action -eq 'Fire') {
+            $item = [Windows.Controls.ComboBoxItem]::new()
+            $item.Content = 'RT or LT'
+            $item.Tag = 'BothTriggers'
+            [void]$fieldChoice.Items.Add($item)
+        }
+        foreach ($key in $script:TC5GamepadButtons.Keys) {
+            $item = [Windows.Controls.ComboBoxItem]::new()
+            $item.Content = $script:TC5GamepadButtons[$key]
+            $item.Tag = $key
+            [void]$fieldChoice.Items.Add($item)
+        }
+        $padChoices[$action] = $fieldChoice
+        [void]$field.Children.Add($fieldChoice)
+        [void]$padRows.Children.Add($field)
+        $fieldChoice.Add_SelectionChanged({
+            param($sender, $eventArgs)
+            if ($padState.Updating -or -not $padState.Profile) { return }
+            $action = $sender.Tag
+            $binding = Get-ComboTag $sender
+            $bindings = $padState.Profile.GamepadBindings
+            $other = Get-TC5PadBindingConflict $bindings $action $binding
+            if ($other) {
+                $padState.Updating = $true
+                try { Set-ComboByTag $sender $bindings[$action] } finally { $padState.Updating = $false }
+                $padStatus.Text = "This choice shares a button with $($padLabels[$other])."
+                $padStatus.Visibility = 'Visible'
+                return
+            }
+            if ($binding) { $bindings[$action] = $binding }
+            $padStatus.Visibility = 'Collapsed'
+        })
+    }
+
+    function Refresh-GamepadChoices {
+        Initialize-TC5LocalInput
+        $connected = @([TC5LocalCoop.Device]::Scan() | ForEach-Object Path)
+        $padDevice.Items.Clear()
+        for ($slot = 0; $slot -lt 4; $slot++) {
+            $item = [Windows.Controls.ComboBoxItem]::new()
+            $item.Tag = "XInput:$slot"
+            $item.Content = if ($item.Tag -in $connected) { "Gamepad $($slot + 1)" } else { "Gamepad $($slot + 1) (disconnected)" }
+            [void]$padDevice.Items.Add($item)
+        }
+        Set-ComboByTag $padDevice $settings.Gamepad.DevicePath
+    }
+
+    function Update-GamepadPanel {
+        $localPad = $localEditor.Key -and (Get-ComboTag $cmbLocalDevice) -like 'XInput:*'
+        $soloPad = -not $localEditor.Key -and (Get-ComboTag $cmbAimMode) -eq 'Gamepad'
+        $localSensitivityLabel.Text = if ($localPad) { 'Stick sensitivity' } else { 'Mouse sensitivity' }
+        $chkAbsoluteToWindow.Visibility = if ($localPad) { 'Collapsed' } else { 'Visible' }
+        $padPanel.Visibility = if ($localPad -or $soloPad) { 'Visible' } else { 'Collapsed' }
+        $soloPadPanel.Visibility = if ($soloPad) { 'Visible' } else { 'Collapsed' }
+        $padState.Profile = if ($localPad) { $localEditor.Players[$localEditor.Key] } elseif ($soloPad) { $settings.Gamepad } else { $null }
+        if (-not $padState.Profile) { return }
+        $padState.Updating = $true
+        try {
+            if ($soloPad) {
+                if ($padDevice.Items.Count -eq 0) { Refresh-GamepadChoices }
+                $padSensitivity.Value = $settings.Gamepad.Sensitivity
+            }
+            Set-ComboByTag $padStick $padState.Profile.GamepadStick
+            foreach ($action in $padChoices.Keys) { Set-ComboByTag $padChoices[$action] $padState.Profile.GamepadBindings[$action] }
+            $padStatus.Visibility = 'Collapsed'
+        } finally { $padState.Updating = $false }
+    }
+
+    $padDevice.Add_SelectionChanged({
+        if (-not $padState.Updating -and $padDevice.SelectedItem) { $settings.Gamepad.DevicePath = Get-ComboTag $padDevice }
+    })
+    $padStick.Add_SelectionChanged({
+        if (-not $padState.Updating -and $padState.Profile) { $padState.Profile.GamepadStick = Get-ComboTag $padStick }
+    })
+    $padSensitivity.Add_ValueChanged({
+        if (-not $padState.Updating) { $settings.Gamepad.Sensitivity = [int]$padSensitivity.Value }
+    })
+    $settingsView.FindName('RefreshGamepads').Add_Click({
+        $padState.Updating = $true
+        try { Refresh-GamepadChoices } catch { Show-TC5Error $_ } finally { $padState.Updating = $false }
+    })
+    $pickerTimer = [Windows.Threading.DispatcherTimer]::new()
+    $pickerTimer.Interval = [TimeSpan]::FromMilliseconds(100)
+    $bindingHint = $settingsView.FindName('BindingHint')
+    $mouseNames = @{
+        LeftMouseButton = 'Left mouse'
+        RightMouseButton = 'Right mouse'
+        MiddleMouseButton = 'Middle mouse'
+        ThumbMouseButton = 'Mouse 4'
+        ThumbMouseButton2 = 'Mouse 5'
+    }
+    $mouseKeys = @{
+        Left = 'LeftMouseButton'; Right = 'RightMouseButton'; Middle = 'MiddleMouseButton'
+        XButton1 = 'ThumbMouseButton'; XButton2 = 'ThumbMouseButton2'
+    }
+    $digits = @('Zero', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine')
+
+    function Format-BindingLabel([string]$Binding) {
+        $parts = $Binding.Split('+')
+        $key = $parts[-1]
+        if ($mouseNames.ContainsKey($key)) { $parts[-1] = $mouseNames[$key] }
+        elseif ($key -eq 'SpaceBar') { $parts[-1] = 'Space' }
+        else {
+            $pad = $key.StartsWith('NumPad')
+            $digit = [Array]::IndexOf($digits, ($key -replace '^NumPad', ''))
+            if ($digit -ge 0) { $parts[-1] = if ($pad) { "Num $digit" } else { "$digit" } }
+        }
+        return ($parts -join ' + ')
+    }
+
+    function Update-BindingButtons {
+        foreach ($action in $bindingButtons.Keys) {
+            $bindingButtons[$action].Content = if ($bindingState.Active -eq $action) {
+                'Press a key…'
+            } else { Format-BindingLabel $bindingState.Values[$action] }
+        }
+    }
+
+    function Stop-BindingCapture([string]$Message = 'Select a binding to change it.') {
+        $bindingState.Active = $null
+        Update-BindingButtons
+        $bindingHint.Text = $Message
+    }
+
+    function Store-LocalControls {
+        if (-not $localEditor.Key) { return }
+        $profile = $localEditor.Players[$localEditor.Key]
+        $profile.DevicePath = Get-ComboTag $cmbLocalDevice
+        $profile.Sensitivity = [int]$localSensitivity.Value
+        $profile.AbsoluteToWindow = [bool]$chkAbsoluteToWindow.IsChecked
+        $profile.Bindings = $bindingState.Values
+    }
+
+    function Set-LocalDeviceChoices([string]$Selected) {
+        $localEditor.Updating = $true
+        try {
+            $cmbLocalDevice.Items.Clear()
+            $placeholder = [Windows.Controls.ComboBoxItem]::new()
+            $placeholder.Content = 'Select a device'
+            $placeholder.Tag = ''
+            [void]$cmbLocalDevice.Items.Add($placeholder)
+            $hasXInput = @($localEditor.Devices | Where-Object Path -Like 'XInput:*').Count -gt 0
+            foreach ($device in $localEditor.Devices) {
+                if ($hasXInput -and $device.IsXInputMirror -and $device.Path -ne $Selected) { continue }
+                $item = [Windows.Controls.ComboBoxItem]::new()
+                $item.Content = $device.Label
+                $item.Tag = $device.Path
+                [void]$cmbLocalDevice.Items.Add($item)
+            }
+            if ($Selected -and $Selected -notin @($localEditor.Devices | ForEach-Object Path)) {
+                $item = [Windows.Controls.ComboBoxItem]::new()
+                $item.Content = 'Previously selected device (unavailable)'
+                $item.Tag = $Selected
+                [void]$cmbLocalDevice.Items.Add($item)
+            }
+            Set-ComboByTag $cmbLocalDevice $Selected
+        } finally { $localEditor.Updating = $false }
+        Update-GamepadPanel
+    }
+
+    function Show-LocalPlayer([string]$Player) {
+        Stop-DevicePicker
+        Store-LocalControls
+        $localEditor.Key = $Player
+        if ($Player) {
+            $profile = $localEditor.Players[$Player]
+            $bindingState.Values = $profile.Bindings
+            $localSensitivity.Value = $profile.Sensitivity
+            $chkAbsoluteToWindow.IsChecked = $profile.AbsoluteToWindow
+            Set-LocalDeviceChoices $profile.DevicePath
+        } else {
+            $bindingState.Values = $bindingState.Solo
+            Update-GamepadPanel
+        }
+        Stop-BindingCapture
+    }
+
+    function Refresh-LocalDevices {
+        Initialize-TC5LocalInput
+        $localEditor.Devices = @([TC5LocalCoop.Device]::Scan())
+    }
+
+    function Stop-DevicePicker([string]$Message = '') {
+        $pickerTimer.Stop()
+        if ($localEditor.Picker) {
+            $localEditor.Picker.Dispose()
+            $localEditor.Picker = $null
+        }
+        $identifyButton.IsEnabled = $true
+        $deviceStatus.Text = $Message
+    }
+
+    $identifyButton.Add_Click({
+        try {
+            Stop-BindingCapture
+            Refresh-LocalDevices
+            $localEditor.Picker = [TC5LocalCoop.DevicePicker]::new()
+            $localEditor.Started = [DateTime]::UtcNow
+            $identifyButton.IsEnabled = $false
+            $deviceStatus.Text = 'Press a button on the mouse, light gun or gamepad for this player. Esc cancels.'
+            $pickerTimer.Start()
+        } catch { Show-TC5Error $_ }
+    })
+    $pickerTimer.Add_Tick({
+        if (-not $localEditor.Picker) { return }
+        $chosen = $localEditor.Picker.ReadSelection()
+        if ($chosen) {
+            Refresh-LocalDevices
+            Set-LocalDeviceChoices $chosen
+            Stop-DevicePicker 'Device selected.'
+        } elseif (([DateTime]::UtcNow - $localEditor.Started).TotalSeconds -ge 10) {
+            Stop-DevicePicker 'No device detected. Try again or select it from the list.'
+        }
+    })
+    $window.Add_Closed({ Stop-DevicePicker })
+
+    function Set-CapturedBinding([string]$Key) {
+        $action = $bindingState.Active
+        $held = [Windows.Input.Keyboard]::Modifiers
+        $prefix = ''
+        if ($held -band [Windows.Input.ModifierKeys]::Control) { $prefix += 'Ctrl+' }
+        if ($held -band [Windows.Input.ModifierKeys]::Alt) { $prefix += 'Alt+' }
+        if ($held -band [Windows.Input.ModifierKeys]::Shift) { $prefix += 'Shift+' }
+        $binding = $prefix + $Key
+        if ($Key -eq 'F8') {
+            $bindingHint.Text = 'F8 is reserved for the vector crosshair. Try another key.'
+            return
+        }
+        if ($prefix -and $script:TC5Actions[$action].Hold) {
+            $bindingHint.Text = 'Use a single key or button for shooting and pedals.'
+            return
+        }
+        if (($held -band [Windows.Input.ModifierKeys]::Windows) -or -not (Test-TC5Binding $action $binding)) {
+            $bindingHint.Text = 'That key cannot be assigned. Try another key or button.'
+            return
+        }
+        foreach ($other in $bindingState.Values.Keys) {
+            if ($other -ne $action -and $bindingState.Values[$other] -eq $binding) {
+                $bindingHint.Text = 'That binding is already in use. Try another key or button.'
+                return
+            }
+        }
+        $bindingState.Values[$action] = $binding
+        Stop-BindingCapture 'Binding changed. Save to apply it.'
+    }
+
+    foreach ($action in $script:TC5Actions.Keys) {
+        $button = $settingsView.FindName("Bind$action")
+        $bindingButtons[$action] = $button
+        $button.Add_Click({
+            param($sender, $eventArgs)
+            $bindingState.Active = [string]$sender.Tag
+            [void]$sender.Focus()
+            Update-BindingButtons
+            $bindingHint.Text = 'Press a key or click this button with the mouse button to assign. Esc cancels.'
+        })
+        $button.Add_PreviewMouseDown({
+            param($sender, $eventArgs)
+            if ($bindingState.Active -eq [string]$sender.Tag) {
+                $eventArgs.Handled = $true
+                Set-CapturedBinding $mouseKeys[[string]$eventArgs.ChangedButton]
+            }
+        })
+        $button.Add_LostKeyboardFocus({
+            param($sender, $eventArgs)
+            if ($bindingState.Active -eq [string]$sender.Tag) { Stop-BindingCapture }
+        })
+    }
+    $settingsView.Add_PreviewKeyDown({
+        param($sender, $eventArgs)
+        if ($localEditor.Picker -and $eventArgs.Key -eq 'Escape') {
+            $eventArgs.Handled = $true
+            Stop-DevicePicker 'Device selection cancelled.'
+            return
+        }
+        if (-not $bindingState.Active) {
+            $focused = [Windows.Input.Keyboard]::FocusedElement
+            if ($eventArgs.Key -eq 'Escape' -and $btnCancel.IsEnabled -and
+                -not ($focused -is [Windows.Controls.ComboBox] -and $focused.IsDropDownOpen)) {
+                $eventArgs.Handled = $true
+                Show-LauncherHome
+            }
+            return
+        }
+        $eventArgs.Handled = $true
+        if ($eventArgs.IsRepeat) { return }
+        $key = if ($eventArgs.Key -eq 'System') { [string]$eventArgs.SystemKey } else { [string]$eventArgs.Key }
+        if ($key -eq 'Escape') { Stop-BindingCapture; return }
+        if ($key -match '^(Left|Right)(Shift|Ctrl|Alt)$|^[LR]Win$') { return }
+        switch -Regex ($key) {
+            '^D([0-9])$' { $key = $digits[[int]$Matches[1]]; break }
+            '^NumPad([0-9])$' { $key = 'NumPad' + $digits[[int]$Matches[1]]; break }
+            '^Return$' { $key = 'Enter'; break }
+            '^Space$' { $key = 'SpaceBar'; break }
+            '^Back$' { $key = 'BackSpace'; break }
+            '^Prior$' { $key = 'PageUp'; break }
+            '^Next$' { $key = 'PageDown'; break }
+        }
+        Set-CapturedBinding $key
+    })
+    $settingsView.FindName('BtnResetBindings').Add_Click({
+        if ($localEditor.Key) { $bindingState.Values = (Get-TC5LocalDefaults $localEditor.Key).Bindings }
+        else {
+            $bindingState.Solo = Get-TC5DefaultBindings
+            $bindingState.Values = $bindingState.Solo
+        }
+        Stop-BindingCapture 'Default bindings restored. Save to apply them.'
+    })
+    $cmbLocalPlayer.SelectedIndex = 0
+    $cmbLocalPlayer.Add_SelectionChanged({
+        if ((Get-ComboTag $cmbGameMode) -eq 'LocalCoop') { Show-LocalPlayer (Get-ComboTag $cmbLocalPlayer) }
+    })
+    $cmbLocalDevice.Add_SelectionChanged({
+        if ($localEditor.Key -and -not $localEditor.Updating) { Update-GamepadPanel }
+    })
+    $settingsView.FindName('BtnRefreshDevices').Add_Click({
+        try {
+            Stop-DevicePicker
+            Store-LocalControls
+            Refresh-LocalDevices
+            Set-LocalDeviceChoices $localEditor.Players[$localEditor.Key].DevicePath
+        } catch { Show-TC5Error $_ }
+    })
+    Update-BindingButtons
+
+    function Collect-Settings {
+        Store-LocalControls
+        return [ordered]@{
+            Resolution       = Get-ComboTag $cmbRes
+            Fullscreen       = [bool]$chkFullscreen.IsChecked
+            VSync            = [bool]$chkVSync.IsChecked
+            Anisotropy       = [int](Get-ComboTag $cmbAF)
+            Antialiasing     = Get-ComboTag $cmbAA
+            Bindings         = $bindingState.Solo
+            ShadowQuality    = Get-ComboTag $cmbShadows
+            DetailLevel      = Get-ComboTag $cmbDetail
+            RenderScale      = [int](Get-ComboTag $cmbRenderScale)
+            AmbientOcclusion = [bool]$chkAO.IsChecked
+            Bloom            = [bool]$chkBloom.IsChecked
+            DepthOfField     = [bool]$chkDoF.IsChecked
+            MotionBlur       = [bool]$chkMotionBlur.IsChecked
+            AimMode           = Get-ComboTag $cmbAimMode
+            Gamepad           = $settings.Gamepad
+            MouseSensitivity  = [int]$mouseSensitivity.Value
+            CrosshairMode    = Get-ComboTag $cmbCrosshairMode
+            CrosshairStyle   = Get-ComboTag $cmbCrosshairStyle
+            CrosshairSize    = Get-ComboTag $cmbCrosshairSize
+            PlayerSide       = [int](Get-ComboTag $cmbPlayerSide)
+            GameMode         = Get-ComboTag $cmbGameMode
+            CoopHostAddress  = $coopHostAddress.Text.Trim()
+            LocalPlayers     = $localEditor.Players
+            Difficulty       = Get-ComboTag $cmbDifficulty
+            HardMode         = [bool]$chkHardMode.IsChecked
+            FreePlay         = [bool]$chkFreePlay.IsChecked
+            DirectStart      = [bool]$chkDirectStart.IsChecked
+            PauseKey         = Get-ComboTag $pauseKeyChoice
+            PauseButton      = Get-ComboTag $pauseButtonChoice
+            TextLanguage     = Get-ComboTag $cmbTextLanguage
+            VoiceLanguage    = Get-ComboTag $cmbVoiceLanguage
+        }
+    }
+
+    if ($pauseEditor) {
+        $btnPlay.Content = 'Save & Restart'
+        $status.Text = 'Settings apply on the next launch.'
+    }
+    $btnSave.IsDefault = $StartMode -eq 'Settings' -or [bool]$pauseEditor
+    $btnPlay.IsDefault = $StartMode -ne 'Settings'
+    $btnCancel.Add_Click({ Show-LauncherHome })
+
+    function Update-ControlState {
+        $vectorEnabled = (Get-ComboTag $cmbCrosshairMode) -eq 'HD4K'
+        $cmbCrosshairStyle.IsEnabled = $vectorEnabled
+        $cmbCrosshairSize.IsEnabled = $vectorEnabled
+        $aimMode = Get-ComboTag $cmbAimMode
+        $rawDevice = $aimMode -eq 'RawDevice'
+        $gameMode = Get-ComboTag $cmbGameMode
+        $localMode = $gameMode -eq 'LocalCoop'
+        $cmbRes.IsEnabled = -not $localMode
+        $chkFullscreen.IsEnabled = -not $localMode
+        $settingsView.FindName('FullscreenHint').Visibility = if ($localMode) { 'Collapsed' } else { 'Visible' }
+        $settingsView.FindName('SoloAimPanel').Visibility = if ($localMode) { 'Collapsed' } else { 'Visible' }
+        $settingsView.FindName('LocalAimPanel').Visibility = if ($localMode) { 'Visible' } else { 'Collapsed' }
+        $settingsView.FindName('LocalCoopHint').Visibility = if ($localMode) { 'Visible' } else { 'Collapsed' }
+        $btnAimDevice.IsEnabled = $rawDevice
+        $btnAimDevice.Visibility = if ($rawDevice) { 'Visible' } else { 'Collapsed' }
+        $mouseSensitivityPanel.Visibility = if ($aimMode -eq 'Cursor') { 'Visible' } else { 'Collapsed' }
+        $settingsView.FindName('RawTriggerHint').Visibility = if ($rawDevice -and -not $localMode) { 'Visible' } else { 'Collapsed' }
+        $coopHostPanel.Visibility = if ($gameMode -eq 'LanJoin') { 'Visible' } else { 'Collapsed' }
+        $playerSidePanel.Visibility = if ($gameMode -eq 'Solo') { 'Visible' } else { 'Collapsed' }
+        if ($localMode -and -not $localEditor.Key) {
+            Refresh-LocalDevices
+            Show-LocalPlayer (Get-ComboTag $cmbLocalPlayer)
+        } elseif (-not $localMode -and $localEditor.Key) { Show-LocalPlayer '' }
+        Update-GamepadPanel
+    }
+    $cmbAimMode.Add_SelectionChanged({ Update-ControlState })
+    $cmbCrosshairMode.Add_SelectionChanged({ Update-ControlState })
+    $cmbGameMode.Add_SelectionChanged({
+        try { Update-ControlState }
+        catch { Show-TC5Error $_ }
+    })
+    Update-ControlState
+
+    $btnAimDevice.Add_Click({
+        try {
+            Assert-TC5NotRunning
+            $inputDir = Join-Path $PSScriptRoot 'Input'
+            Start-Process -FilePath (Join-Path $inputDir 'DemulShooter_GUI.exe') -WorkingDirectory $inputDir | Out-Null
+        } catch { Show-TC5Error $_ }
+    })
+
+    $btnSave.Add_Click({
+        try {
+            Save-TC5Settings (Collect-Settings) -Deferred:([bool]$pauseEditor)
+            $status.Text = if ($pauseEditor) { 'Saved for the next launch.' } else { 'Settings saved.' }
+        } catch { Show-TC5Error $_ }
+    })
+
+    $btnPlay.Add_Click({
+        try {
+            $launchSettings = Collect-Settings
+            Save-TC5Settings $launchSettings -Deferred:([bool]$pauseEditor)
+            if ($pauseEditor) {
+                $pauseEditor.Result = 'Restart'
+                $window.Close()
+                return
+            }
+            $status.Text = 'Starting Time Crisis 5…'
+            $btnPlay.IsEnabled = $false
+            $btnSave.IsEnabled = $false
+            $btnCancel.IsEnabled = $false
+            Stop-DevicePicker
+            Stop-BindingCapture
+            # Keep the launcher active until the game can receive focus.
+            [void]$window.Dispatcher.BeginInvoke([Windows.Threading.DispatcherPriority]::Background, [Action]{
+                if (-not $settingsView.IsVisible) { return }
+                try { Start-TC5Game (Get-TC5Settings) $window }
+                catch {
+                    $status.Text = 'The game could not start.'
+                    Show-TC5Error $_
+                } finally {
+                    if ($window.IsVisible) {
+                        $btnPlay.IsEnabled = $true
+                        $btnSave.IsEnabled = $true
+                        $btnCancel.IsEnabled = $true
+                    }
+                }
+            })
+        } catch { Show-TC5Error $_ }
+    })
+
+}
+
+function Show-TC5Home {
+    Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
+    [xml]$xaml = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'tc5-home.xaml') -Raw -Encoding UTF8
+    $reader = [Xml.XmlNodeReader]::new($xaml)
+    try { $window = [Windows.Markup.XamlReader]::Load($reader) }
+    finally { $reader.Dispose() }
+    $workArea = [Windows.SystemParameters]::WorkArea
+    $scale = [Math]::Min(1.0, [Math]::Min(($workArea.Width - 40) / $window.Width, ($workArea.Height - 40) / $window.Height))
+    $window.Width = [Math]::Max($window.MinWidth, $window.Width * $scale)
+    $window.Height = [Math]::Max($window.MinHeight, $window.Height * $scale)
+    $photo = Join-Path $PSScriptRoot 'LauncherAssets\stage-one.jpg'
+    if ([IO.File]::Exists($photo)) {
+        $image = [Windows.Media.Imaging.BitmapImage]::new()
+        $image.BeginInit()
+        $image.UriSource = [uri]$photo
+        $image.CacheOption = 'OnLoad'
+        $image.EndInit()
+        $image.Freeze()
+        $window.FindName('BackgroundShot').Source = $image
+    }
+    $homeContent = $window.FindName('HomeContent')
+    $settingsHost = $window.FindName('SettingsHost')
+    $play = $window.FindName('HomePlay')
+    $options = $window.FindName('HomeSettings')
+    $quit = $window.FindName('HomeQuit')
+    $mode = $window.FindName('HomeMode')
+    $homeStatus = $window.FindName('HomeStatus')
+    $actions = @($play, $options, $quit)
+
+    function Update-HomeMode {
+        $saved = Get-TC5Settings
+        $label = switch ($saved.GameMode) {
+            LocalCoop { 'Local co-op' }
+            LanHost { 'LAN co-op · Host' }
+            LanJoin { 'LAN co-op · Join' }
+            default { if ($saved.PlayerSide -eq 1) { "Solo · Luke O’Neil" } else { 'Solo · Marc Godart' } }
+        }
+        $difficulty = if ($saved.HardMode) { 'Ultimate' } elseif ($saved.Difficulty -eq 'VeryHard') { 'Very Hard' }
+                      elseif ($saved.Difficulty -eq 'VeryEasy') { 'Very Easy' } else { $saved.Difficulty }
+        $mode.Text = "$label  /  $difficulty"
+    }
+
+    $play.Add_Click({
+        $play.IsEnabled = $false
+        $options.IsEnabled = $false
+        $homeStatus.Text = 'Starting Time Crisis 5…'
+        [void]$window.Dispatcher.BeginInvoke([Windows.Threading.DispatcherPriority]::Background, [Action]{
+            if (-not $window.IsVisible) { return }
+            try { Start-TC5Game (Get-TC5Settings) $window }
+            catch { $homeStatus.Text = 'The game could not start.'; Show-TC5Error $_ }
+            finally {
+                if ($window.IsVisible) {
+                    $options.IsEnabled = $true
+                    $play.IsEnabled = $true
+                    [void]$play.Focus()
+                }
+            }
+        })
+    })
+    # Keep both views' event handlers alive in the one window's scope.
+    . Initialize-TC5SettingsView
+    $settingsHost.Content = $settingsView
+
+    function Show-LauncherSettings {
+        $homeContent.Visibility = 'Collapsed'
+        $settingsHost.Visibility = 'Visible'
+        Set-TC5MenuFocus $settingsTabs.SelectedItem
+    }
+
+    function Show-LauncherHome {
+        if (-not $btnCancel.IsEnabled) { return }
+        Stop-DevicePicker
+        Stop-BindingCapture
+        Update-HomeMode
+        $settingsHost.Visibility = 'Collapsed'
+        $homeContent.Visibility = 'Visible'
+        Set-TC5MenuFocus $options
+    }
+
+    $options.Add_Click({ Show-LauncherSettings })
+    $quit.Add_Click({ $window.Close() })
+    $window.Add_Loaded({
+        if ($StartMode -eq 'Settings') { Show-LauncherSettings }
+        else { [void]$play.Focus() }
+    })
+
+    Initialize-TC5LocalInput
+    $nav = New-TC5MenuPadState
+    $navTimer = [Windows.Threading.DispatcherTimer]::new()
+    $navTimer.Interval = [TimeSpan]::FromMilliseconds(35)
+    $navTimer.Add_Tick({
+        if (-not $play.IsEnabled -or -not $btnCancel.IsEnabled) { $nav.Armed = $false; return }
+        $pressed = Get-TC5MenuPadInput $window $nav
+        if (-not $pressed) { return }
+        if ($settingsHost.IsVisible) {
+            Invoke-TC5SettingsPadInput $pressed $nav
+        } else {
+            Invoke-TC5MenuPadButtons $pressed $actions
+        }
+    })
+    $window.Add_Closed({ $navTimer.Stop() })
+    Update-HomeMode
+    $navTimer.Start()
+    [void]($window.ShowDialog())
+}
+
+try {
+    if ($StartMode -eq 'Play') { Start-TC5Game }
+    elseif ($StartMode -eq 'Menu' -and (Get-TC5Settings).DirectStart) { Start-TC5Game }
+    else { Show-TC5Home }
+} catch {
+    Show-TC5Error $_
+    exit 1
+}

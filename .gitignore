@@ -1,0 +1,16 @@
+dist/
+*.exe
+*.dll
+*.pdb
+*.obj
+*.exp
+*.lib
+*.zip
+Logs/
+LocalCoop/
+Backups/
+LauncherAssets/
+tc5-config.json
+TC5/
+Data/
+SV/

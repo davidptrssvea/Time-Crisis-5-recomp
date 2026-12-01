@@ -1,0 +1,567 @@
+#define WIN32_LEAN_AND_MEAN
+#include <winsock2.h>
+#include <Windows.h>
+#include <d3d9.h>
+#include <Xinput.h>
+#include <atomic>
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <cwchar>
+#include <intrin.h>
+#include "TC5HardMode.h"
+#include "TC5LocalGame.h"
+
+#pragma comment(lib, "Ws2_32.lib")
+
+namespace
+{
+    constexpr std::uintptr_t CursorUpdateReturnRva = 0x55BA08;
+    constexpr std::uintptr_t CursorRestoreReturnRva = 0xA20697;
+    constexpr std::uintptr_t CursorSaveReturnRva = 0xA206F9;
+    decltype(&SetCursorPos) originalSetCursorPos;
+    decltype(&GetCursorPos) originalGetCursorPos;
+    std::uintptr_t gameImage;
+    double mouseGain = 1.0;
+
+    HMODULE LoadSystemDirect3D()
+    {
+        static const HMODULE module = []() -> HMODULE {
+            wchar_t path[MAX_PATH];
+            const wchar_t suffix[] = L"\\d3d9.dll";
+            const UINT length = GetSystemDirectoryW(path, ARRAYSIZE(path));
+            if (!length || length + ARRAYSIZE(suffix) > ARRAYSIZE(path)) return nullptr;
+            CopyMemory(path + length, suffix, sizeof(suffix));
+            return LoadLibraryExW(path, nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+        }();
+        return module;
+    }
+
+    template <typename Function>
+    Function SystemDirect3D(const char* name)
+    {
+        const HMODULE d3d9 = LoadSystemDirect3D();
+        return d3d9 ? reinterpret_cast<Function>(GetProcAddress(d3d9, name)) : nullptr;
+    }
+
+    BOOL WINAPI SetGameCursorPos(int x, int y)
+    {
+        // The arcade cursor update repeatedly moves the Windows pointer to the
+        // viewport origin. Preserve the actual pointer for desktop mouse aiming.
+        const auto returnAddress = reinterpret_cast<std::uintptr_t>(_ReturnAddress());
+        if (returnAddress == gameImage + CursorUpdateReturnRva ||
+            returnAddress == gameImage + CursorRestoreReturnRva) {
+            HWND window = GetForegroundWindow();
+            DWORD owner = 0;
+            GetWindowThreadProcessId(window, &owner);
+            if (owner == GetCurrentProcessId()) return TRUE;
+        }
+        return originalSetCursorPos(x, y);
+    }
+
+    int MapMouseAxis(int position, int length)
+    {
+        if (length <= 1 || position == 0 || position == length - 1) return position;
+
+        // Match TC5CursorResponse in the input helper and vector crosshair.
+        const double midpoint = (length - 1) / 2.0;
+        const double offset = (position - midpoint) / midpoint;
+        const double mapped = mouseGain * offset / (1.0 + (mouseGain - 1.0) * std::abs(offset));
+        return static_cast<int>(std::lround(midpoint + midpoint * mapped));
+    }
+
+    BOOL WINAPI GetGameCursorPos(LPPOINT point)
+    {
+        if (!originalGetCursorPos(point)) return FALSE;
+        // Keep the real Windows coordinate when the viewport saves the cursor for later restore.
+        if (reinterpret_cast<std::uintptr_t>(_ReturnAddress()) == gameImage + CursorSaveReturnRva) return TRUE;
+
+        const HWND window = GetForegroundWindow();
+        DWORD owner = 0;
+        GetWindowThreadProcessId(window, &owner);
+        if (owner != GetCurrentProcessId()) return TRUE;
+
+        POINT clientPoint = *point;
+        RECT client = {};
+        if (!ScreenToClient(window, &clientPoint) || !GetClientRect(window, &client) || !PtInRect(&client, clientPoint)) return TRUE;
+
+        point->x += MapMouseAxis(clientPoint.x, client.right) - clientPoint.x;
+        point->y += MapMouseAxis(clientPoint.y, client.bottom) - clientPoint.y;
+        return TRUE;
+    }
+
+    double ReadMouseGain()
+    {
+        wchar_t value[4];
+        const DWORD length = GetEnvironmentVariableW(L"TC5_MOUSE_SENSITIVITY", value, ARRAYSIZE(value));
+        if (length == 0 || length >= ARRAYSIZE(value)) return 1.0;
+        int sensitivity = 0;
+        for (DWORD index = 0; index < length; ++index) {
+            if (value[index] < L'0' || value[index] > L'9') return 1.0;
+            sensitivity = sensitivity * 10 + (value[index] - L'0');
+        }
+        return sensitivity >= 50 && sensitivity <= 200 ? sensitivity / 100.0 : 1.0;
+    }
+
+    bool Enabled(const wchar_t* key)
+    {
+        wchar_t value[2];
+        return GetEnvironmentVariableW(key, value, ARRAYSIZE(value)) == 1 && value[0] == L'1';
+    }
+
+    template <size_t Length>
+    void PatchInstructionByte(unsigned char* image, DWORD imageSize, std::uintptr_t rva,
+                              const unsigned char (&expected)[Length], size_t offset, unsigned char value)
+    {
+        if (imageSize < rva + Length || std::memcmp(image + rva, expected, Length)) return;
+
+        auto* byte = image + rva + offset;
+        DWORD protection;
+        if (!VirtualProtect(byte, 1, PAGE_EXECUTE_READWRITE, &protection)) return;
+        *byte = value;
+        FlushInstructionCache(GetCurrentProcess(), byte, 1);
+        DWORD unused;
+        VirtualProtect(byte, 1, protection, &unused);
+    }
+
+    void ShowGameNormally(unsigned char* image, DWORD imageSize, unsigned char command)
+    {
+        // The arcade startup shows the newly created game window minimized.
+        // Use SW_SHOWNORMAL for that call, even before Direct3D is ready to draw.
+        constexpr std::uintptr_t startupShowRva = 0xEF410;
+        const unsigned char startupShow[] = {
+            0x8d, 0x57, 0x02, 0x48, 0x8b, 0xc8, 0xff, 0x15, 0xf4, 0x78, 0xf8, 0x00
+        };
+        PatchInstructionByte(image, imageSize, startupShowRva, startupShow, 2, command);
+    }
+
+    WNDPROC originalGameWindowProc;
+    void (*requestGameExit)(BOOL);
+    const unsigned char* exitGameImage;
+    constexpr std::uintptr_t WindowProcRva = 0xA27E30;
+    ULONGLONG closeReadySince;
+    bool closeQueuedDuringStartup;
+    bool gameReadyForWindowEvents;
+
+    bool CanCloseGame(HWND window)
+    {
+        if (gameReadyForWindowEvents) return true;
+        const auto procedure = GetWindowLongPtrW(window, GWLP_WNDPROC);
+        if (procedure != reinterpret_cast<LONG_PTR>(exitGameImage + WindowProcRva)) return false;
+        const auto* world = TC5MenuAim::Field<const void*>(exitGameImage, TC5MenuAim::WorldAddress);
+        const auto* level = world ? TC5MenuAim::Field<const void*>(world, 0x80) : nullptr;
+        const auto* actors = level ? TC5MenuAim::Field<const void*>(level, 0x60) : nullptr;
+        const auto* worldInfo = actors ? TC5MenuAim::Field<const void*>(actors, 0) : nullptr;
+        const auto* game = worldInfo ? TC5MenuAim::Field<const void*>(worldInfo, 0x5d4) : nullptr;
+        gameReadyForWindowEvents = game && TC5MenuAim::Field<const void*>(game, 0x5b8); // TimeCrisisGameInfo::ArcadeIO
+        return gameReadyForWindowEvents;
+    }
+
+    bool HandleWindowExit(HWND window, UINT message, WPARAM wParam)
+    {
+        // A close during UE3 startup must let the first game world finish setting
+        // up Direct3D before the engine runs its normal shutdown path.
+        const auto closeTimer = reinterpret_cast<UINT_PTR>(&requestGameExit);
+        if (message == WM_TIMER && wParam == closeTimer) {
+            if (CanCloseGame(window)) {
+                if (closeQueuedDuringStartup) {
+                    const ULONGLONG now = GetTickCount64();
+                    if (!closeReadySince) closeReadySince = now;
+                    if (now - closeReadySince < 2500) return true;
+                }
+                TC5HardMode::Log("Closing the initialized game through the engine quit path.\r\n");
+                KillTimer(window, closeTimer);
+                requestGameExit(FALSE);
+            }
+            return true;
+        }
+
+        if (message == WM_CLOSE || (message == WM_SYSCOMMAND && (wParam & 0xFFF0) == SC_CLOSE)) {
+            wchar_t title[48];
+            constexpr wchar_t gameTitle[] = L"TimeCrisis Game";
+            if (GetWindowTextW(window, title, ARRAYSIZE(title)) >= ARRAYSIZE(gameTitle) - 1 &&
+                std::wmemcmp(title, gameTitle, ARRAYSIZE(gameTitle) - 1) == 0) {
+                closeQueuedDuringStartup = !CanCloseGame(window);
+                closeReadySince = 0;
+                TC5HardMode::Log(closeQueuedDuringStartup ? "Window close queued during startup.\r\n" : "Window close requested.\r\n");
+                if (SetTimer(window, closeTimer, 100, nullptr)) return true;
+                if (CanCloseGame(window)) {
+                    requestGameExit(FALSE);
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    UINT pauseMessage;
+    unsigned pauseKeyboardKey;
+    using GameTick = void (*)(void*, float);
+    GameTick originalGameTick;
+    std::atomic<bool> gameTickPaused;
+
+    void TickGame(void* engine, float deltaSeconds)
+    {
+        // The shipping game pumps Windows messages in the engine loop, outside
+        // UGameEngine::Tick. Holding this tick also holds the arcade clocks and
+        // Scaleform while the owned pause overlay and DWM remain responsive.
+        if (!gameTickPaused.load(std::memory_order_relaxed))
+            originalGameTick(engine, deltaSeconds);
+    }
+
+    void InstallGameTickPause(unsigned char* image, DWORD imageSize)
+    {
+        constexpr std::uintptr_t gameTickRva = 0x3F08C0;
+        constexpr unsigned char prologue[] = {
+            0x48, 0x8B, 0xC4, 0x55, 0x41, 0x54, 0x41, 0x55,
+            0x41, 0x56, 0x41, 0x57, 0x48, 0x8D, 0x68, 0xA8
+        };
+        if (imageSize < gameTickRva + sizeof(prologue)) return;
+        auto* entry = image + gameTickRva;
+        if (std::memcmp(entry, prologue, sizeof(prologue))) return;
+
+        constexpr size_t jumpSize = 14;
+        auto* trampoline = static_cast<unsigned char*>(VirtualAlloc(nullptr, sizeof(prologue) + jumpSize,
+            MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+        if (!trampoline) return;
+        std::memcpy(trampoline, prologue, sizeof(prologue));
+        TC5HardMode::WriteJump(trampoline + sizeof(prologue), entry + sizeof(prologue));
+        DWORD protection;
+        if (!VirtualProtect(trampoline, sizeof(prologue) + jumpSize, PAGE_EXECUTE_READ, &protection)) {
+            VirtualFree(trampoline, 0, MEM_RELEASE);
+            return;
+        }
+        FlushInstructionCache(GetCurrentProcess(), trampoline, sizeof(prologue) + jumpSize);
+
+        if (!VirtualProtect(entry, sizeof(prologue), PAGE_EXECUTE_READWRITE, &protection)) {
+            VirtualFree(trampoline, 0, MEM_RELEASE);
+            return;
+        }
+        originalGameTick = reinterpret_cast<GameTick>(trampoline);
+        TC5HardMode::WriteJump(entry, reinterpret_cast<const void*>(&TickGame));
+        std::memset(entry + jumpSize, 0x90, sizeof(prologue) - jumpSize);
+        FlushInstructionCache(GetCurrentProcess(), entry, sizeof(prologue));
+        DWORD ignored;
+        VirtualProtect(entry, sizeof(prologue), protection, &ignored);
+    }
+
+    bool HandleGamePause(HWND window, UINT message, WPARAM wParam, LPARAM lParam)
+    {
+        if (!pauseMessage || message != pauseMessage || wParam > 3) return false;
+        if (wParam == 2) {
+            // The cabinet owns the foreground while a pad opens the launcher menu.
+            if (GetForegroundWindow() == window && lParam > 0) {
+                AllowSetForegroundWindow(static_cast<DWORD>(lParam));
+            }
+            return true;
+        }
+        if (wParam == 3) {
+            if (IsIconic(window)) ShowWindow(window, SW_RESTORE);
+            else if (!IsWindowVisible(window)) ShowWindow(window, SW_SHOW);
+            if (GetForegroundWindow() != window) SetForegroundWindow(window);
+            return true;
+        }
+        const bool pause = wParam != 0;
+        if (originalGameTick && (!pause || CanCloseGame(window))) {
+            const bool previous = gameTickPaused.exchange(pause, std::memory_order_relaxed);
+            if (pause) SetPropW(window, L"TimeCrisis5.PauseRequested.v1", reinterpret_cast<HANDLE>(1));
+            else RemovePropW(window, L"TimeCrisis5.PauseRequested.v1");
+            if (pause != previous) {
+                TC5HardMode::Log(pause ? "Game simulation paused.\r\n" : "Game simulation resumed.\r\n");
+            }
+        }
+        return true;
+    }
+
+    LRESULT CALLBACK GameWindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam)
+    {
+        if (HandleWindowExit(window, message, wParam) || HandleGamePause(window, message, wParam, lParam)) return 0;
+        if (message >= WM_KEYFIRST && message <= WM_KEYLAST &&
+            pauseKeyboardKey && wParam == pauseKeyboardKey) return 0;
+        return originalGameWindowProc(window, message, wParam, lParam);
+    }
+
+    LRESULT CALLBACK StartupWindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam)
+    {
+        if (HandleWindowExit(window, message, wParam) || HandleGamePause(window, message, wParam, lParam)) return 0;
+        if (message == WM_POWERBROADCAST && wParam <= 1) return BROADCAST_QUERY_DENY;
+        return DefWindowProcW(window, message, wParam, lParam);
+    }
+
+    void UseNormalWindowExit(unsigned char* image, DWORD imageSize)
+    {
+        constexpr std::uintptr_t startupProcRva = 0xEC770;
+        constexpr unsigned char startupProc[] = {
+            0x81, 0xFA, 0x18, 0x02, 0x00, 0x00, 0x75, 0x0C, 0x49, 0x83, 0xF8, 0x01,
+            0x77, 0x06, 0xB8, 0x44, 0x51, 0x4D, 0x42, 0xC3, 0x48, 0xFF, 0x25, 0x65, 0xA6, 0xF8, 0x00
+        };
+        constexpr std::uintptr_t requestExitRva = 0xEC040;
+        constexpr unsigned char windowProc[] = {
+            0x48, 0x89, 0x5C, 0x24, 0x10, 0x48, 0x89, 0x6C, 0x24, 0x18,
+            0x56, 0x41, 0x54, 0x41, 0x55
+        };
+        constexpr unsigned char requestExit[] = { 0x48, 0x83, 0xEC, 0x28, 0x85, 0xC9, 0x74, 0x18 };
+        auto* entry = image + WindowProcRva;
+        if (imageSize < TC5MenuAim::WorldAddress + sizeof(void*) ||
+            std::memcmp(entry, windowProc, sizeof(windowProc)) ||
+            std::memcmp(image + startupProcRva, startupProc, sizeof(startupProc)) ||
+            std::memcmp(image + requestExitRva, requestExit, sizeof(requestExit))) return;
+
+        constexpr size_t jumpSize = 14;
+        auto* trampoline = static_cast<unsigned char*>(VirtualAlloc(nullptr, sizeof(windowProc) + jumpSize,
+                                                MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+        if (!trampoline) return;
+        // The copied prologue contains only complete, position-independent instructions.
+        std::memcpy(trampoline, windowProc, sizeof(windowProc));
+        TC5HardMode::WriteJump(trampoline + sizeof(windowProc), entry + sizeof(windowProc));
+        DWORD protection;
+        if (!VirtualProtect(trampoline, sizeof(windowProc) + jumpSize, PAGE_EXECUTE_READ, &protection)) {
+            VirtualFree(trampoline, 0, MEM_RELEASE);
+            return;
+        }
+        FlushInstructionCache(GetCurrentProcess(), trampoline, sizeof(windowProc) + jumpSize);
+        if (!VirtualProtect(entry, sizeof(windowProc), PAGE_EXECUTE_READWRITE, &protection)) {
+            VirtualFree(trampoline, 0, MEM_RELEASE);
+            return;
+        }
+        auto* startup = image + startupProcRva;
+        DWORD startupProtection;
+        if (!VirtualProtect(startup, jumpSize, PAGE_EXECUTE_READWRITE, &startupProtection)) {
+            DWORD ignored;
+            VirtualProtect(entry, sizeof(windowProc), protection, &ignored);
+            VirtualFree(trampoline, 0, MEM_RELEASE);
+            return;
+        }
+        exitGameImage = image;
+        pauseMessage = RegisterWindowMessageW(L"TimeCrisis5.Pause.v1");
+        wchar_t key[4] = {};
+        const DWORD length = GetEnvironmentVariableW(L"TC5_PAUSE_KEY", key, ARRAYSIZE(key));
+        if (length && length < ARRAYSIZE(key)) {
+            const unsigned selected = std::wcstoul(key, nullptr, 10);
+            if (selected == VK_ESCAPE || selected == VK_PAUSE || selected == VK_F9 ||
+                selected == VK_F10 || selected == VK_F12) pauseKeyboardKey = selected;
+        }
+        originalGameWindowProc = reinterpret_cast<WNDPROC>(trampoline);
+        requestGameExit = reinterpret_cast<decltype(requestGameExit)>(image + requestExitRva);
+        TC5HardMode::WriteJump(startup, reinterpret_cast<const void*>(&StartupWindowProc));
+        TC5HardMode::WriteJump(entry, reinterpret_cast<const void*>(&GameWindowProc));
+        entry[jumpSize] = 0x90;
+        FlushInstructionCache(GetCurrentProcess(), entry, sizeof(windowProc));
+        DWORD ignored;
+        VirtualProtect(entry, sizeof(windowProc), protection, &ignored);
+        FlushInstructionCache(GetCurrentProcess(), startup, jumpSize);
+        VirtualProtect(startup, jumpSize, startupProtection, &ignored);
+    }
+
+    void UseDisplayBounds(unsigned char* image, DWORD imageSize)
+    {
+        constexpr std::uintptr_t boundsCheckRva = 0xA23A91;
+        const unsigned char boundsCheck[] = { 0x44, 0x39, 0x35, 0x1c, 0x50, 0xcf, 0x00, 0x74, 0x10 };
+        // Keep the game's own viewport resize and use its full display bounds.
+        PatchInstructionByte(image, imageSize, boundsCheckRva, boundsCheck, 7, 0xeb);
+    }
+
+    template <typename Function>
+    void ReplaceGameImport(IMAGE_THUNK_DATA64* address, Function replacement, Function& original)
+    {
+        auto* slot = reinterpret_cast<void* volatile*>(&address->u1.Function);
+        DWORD protection;
+        if (!VirtualProtect(const_cast<void**>(slot), sizeof(*slot), PAGE_READWRITE, &protection)) return;
+        original = reinterpret_cast<Function>(*slot);
+        InterlockedExchangePointer(slot, reinterpret_cast<void*>(replacement));
+        DWORD unused;
+        VirtualProtect(const_cast<void**>(slot), sizeof(*slot), protection, &unused);
+    }
+
+    DWORD WINAPI RoutedXInputState(DWORD, XINPUT_STATE* state)
+    {
+        if (state) *state = {};
+        return ERROR_DEVICE_NOT_CONNECTED;
+    }
+
+    DWORD WINAPI RoutedXInputVibration(DWORD, XINPUT_VIBRATION*)
+    {
+        return ERROR_DEVICE_NOT_CONNECTED;
+    }
+
+    using CreateDevice = HRESULT (STDMETHODCALLTYPE*)(IDirect3D9*, UINT, D3DDEVTYPE, HWND, DWORD,
+        D3DPRESENT_PARAMETERS*, IDirect3DDevice9**);
+    using ResetDevice = HRESULT (STDMETHODCALLTYPE*)(IDirect3DDevice9*, D3DPRESENT_PARAMETERS*);
+    constexpr size_t CreateDeviceIndex = 16; // IDirect3D9
+    constexpr size_t ResetDeviceIndex = 16;  // IDirect3DDevice9
+    CreateDevice originalCreateDevice;
+    ResetDevice originalResetDevice;
+
+    template <typename Function>
+    void HookD3DMethod(void* object, size_t index, Function hook, Function& original)
+    {
+        auto** methods = *reinterpret_cast<void***>(object);
+        void** method = methods + index;
+        if (*method == reinterpret_cast<void*>(hook) || (original && *method != reinterpret_cast<void*>(original))) return;
+        DWORD protection;
+        if (!VirtualProtect(method, sizeof(*method), PAGE_READWRITE, &protection)) return;
+        original = reinterpret_cast<Function>(*method);
+        InterlockedExchangePointer(method, reinterpret_cast<void*>(hook));
+        DWORD ignored;
+        VirtualProtect(method, sizeof(*method), protection, &ignored);
+    }
+
+    void UseWindowedPresentation(D3DPRESENT_PARAMETERS* presentation)
+    {
+        if (!presentation || presentation->Windowed) return;
+        presentation->Windowed = TRUE;
+        presentation->FullScreen_RefreshRateInHz = 0;
+        TC5HardMode::Log("Using windowed Direct3D presentation for the borderless viewport.\r\n");
+    }
+
+    HRESULT STDMETHODCALLTYPE ResetBorderlessDevice(IDirect3DDevice9* device, D3DPRESENT_PARAMETERS* presentation)
+    {
+        UseWindowedPresentation(presentation);
+        return originalResetDevice(device, presentation);
+    }
+
+    HRESULT STDMETHODCALLTYPE CreateBorderlessDevice(IDirect3D9* d3d, UINT adapter, D3DDEVTYPE deviceType,
+        HWND focusWindow, DWORD flags, D3DPRESENT_PARAMETERS* presentation, IDirect3DDevice9** device)
+    {
+        UseWindowedPresentation(presentation);
+        HRESULT result = originalCreateDevice(d3d, adapter, deviceType, focusWindow, flags, presentation, device);
+        if (SUCCEEDED(result) && device && *device)
+            HookD3DMethod(*device, ResetDeviceIndex, &ResetBorderlessDevice, originalResetDevice);
+        return result;
+    }
+
+    void EnableGameCompatibility()
+    {
+        const bool mouse = Enabled(L"TC5_MOUSE_COMPAT");
+        const bool borderless = Enabled(L"TC5_BORDERLESS");
+        const bool normalWindow = Enabled(L"TC5_SHOW_NORMAL");
+        const bool localCoop = Enabled(L"TC5_LOCAL_COOP");
+        const bool routedInput = localCoop || Enabled(L"TC5_GAMEPAD");
+        if (!mouse && !borderless && !normalWindow && !routedInput) return;
+
+        auto* image = reinterpret_cast<unsigned char*>(GetModuleHandleW(nullptr));
+        if (!image) return;
+        const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(image);
+        if (dos->e_magic != IMAGE_DOS_SIGNATURE) return;
+        const auto* pe = reinterpret_cast<const IMAGE_NT_HEADERS64*>(image + dos->e_lfanew);
+        if (pe->Signature != IMAGE_NT_SIGNATURE || pe->OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC) return;
+        if (normalWindow || localCoop) {
+            ShowGameNormally(image, pe->OptionalHeader.SizeOfImage, localCoop ? SW_SHOWNOACTIVATE : SW_SHOWNORMAL);
+        }
+        if (borderless) UseDisplayBounds(image, pe->OptionalHeader.SizeOfImage);
+        if (!mouse && !routedInput) return;
+
+        const unsigned char cursorCall[] = { 0xff, 0x90, 0xb8, 0x00, 0x00, 0x00 };
+        const unsigned char restoreCall[] = { 0xff, 0x15, 0x51, 0x65, 0x65, 0x00 };
+        if (pe->OptionalHeader.SizeOfImage <= CursorRestoreReturnRva ||
+            std::memcmp(image + CursorRestoreReturnRva - sizeof(restoreCall), restoreCall, sizeof(restoreCall)) ||
+            std::memcmp(image + CursorUpdateReturnRva - sizeof(cursorCall), cursorCall, sizeof(cursorCall))) return;
+        const DWORD imports = pe->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT].VirtualAddress;
+        if (!imports) return;
+
+        gameImage = reinterpret_cast<std::uintptr_t>(image);
+        mouseGain = ReadMouseGain();
+        if (routedInput) {
+            if (!TC5LocalGame::InstallAimOverride(image, pe->OptionalHeader.SizeOfImage)) return;
+            TC5LocalGame::traceEvents = Enabled(L"TC5_LOCAL_DIAGNOSTICS");
+            if (Enabled(L"TC5_GAMEPAD"))
+                TC5MenuAim::Install(image, pe->OptionalHeader.SizeOfImage);
+            TC5LocalGame::inputMessage = RegisterWindowMessageW(TC5LocalGame::MessageName);
+        }
+        for (auto* dll = reinterpret_cast<IMAGE_IMPORT_DESCRIPTOR*>(image + imports); dll->Name; ++dll) {
+            if (!dll->OriginalFirstThunk) continue;
+            const auto* nameOfDll = reinterpret_cast<const char*>(image + dll->Name);
+            const bool user32 = _stricmp(nameOfDll, "USER32.dll") == 0;
+            const bool networking = localCoop && (_stricmp(nameOfDll, "WSOCK32.dll") == 0 || _stricmp(nameOfDll, "WS2_32.dll") == 0);
+            const bool xinput = routedInput && _stricmp(nameOfDll, "XINPUT1_3.dll") == 0;
+            if (!user32 && !networking && !xinput) continue;
+            auto* address = reinterpret_cast<IMAGE_THUNK_DATA64*>(image + dll->FirstThunk);
+            const auto* name = reinterpret_cast<const IMAGE_THUNK_DATA64*>(image + dll->OriginalFirstThunk);
+            for (; name->u1.AddressOfData; ++name, ++address) {
+                if (IMAGE_SNAP_BY_ORDINAL64(name->u1.Ordinal)) {
+                    if (networking && IMAGE_ORDINAL64(name->u1.Ordinal) == 2) {
+                        ReplaceGameImport(address, &TC5LocalGame::BindSocket, TC5LocalGame::originalBind);
+                    } else if (xinput) {
+                        // The launcher routes the selected pad independently to each player.
+                        auto getState = &RoutedXInputState;
+                        auto setState = &RoutedXInputVibration;
+                        const auto ordinal = IMAGE_ORDINAL64(name->u1.Ordinal);
+                        if (ordinal == 2) ReplaceGameImport(address, &RoutedXInputState, getState);
+                        else if (ordinal == 3) ReplaceGameImport(address, &RoutedXInputVibration, setState);
+                    }
+                    continue;
+                }
+                const auto* import = reinterpret_cast<const IMAGE_IMPORT_BY_NAME*>(image + name->u1.AddressOfData);
+                if (networking) {
+                    if (std::strcmp(import->Name, "bind") == 0) {
+                        ReplaceGameImport(address, &TC5LocalGame::BindSocket, TC5LocalGame::originalBind);
+                    }
+                } else if (user32 && routedInput) {
+                    TC5LocalGame::InstallUser32(import->Name, address, [](auto* slot, auto replacement, auto& original) {
+                        ReplaceGameImport(slot, replacement, original);
+                    });
+                } else if (std::strcmp(import->Name, "SetCursorPos") == 0) {
+                    ReplaceGameImport(address, &SetGameCursorPos, originalSetCursorPos);
+                } else if (mouseGain != 1.0 && std::strcmp(import->Name, "GetCursorPos") == 0) {
+                    ReplaceGameImport(address, &GetGameCursorPos, originalGetCursorPos);
+                }
+            }
+            if (!routedInput) return;
+        }
+    }
+}
+
+BOOL WINAPI DllMain(HINSTANCE, DWORD reason, LPVOID)
+{
+    if (reason == DLL_PROCESS_ATTACH) {
+        wchar_t value[2];
+        int difficulty = -1;
+        if (GetEnvironmentVariableW(L"TC5_ARCADE_DIFFICULTY", value, ARRAYSIZE(value)) == 1 &&
+            value[0] >= L'0' && value[0] <= L'4') {
+            difficulty = value[0] - L'0';
+        }
+        const bool hardMode = Enabled(L"TC5_HARD_MODE");
+        const bool freePlay = Enabled(L"TC5_FREE_PLAY");
+        TC5HardMode::Install(hardMode, difficulty, freePlay);
+        auto* image = reinterpret_cast<unsigned char*>(GetModuleHandleW(nullptr));
+        if (image) {
+            const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(image);
+            if (dos->e_magic == IMAGE_DOS_SIGNATURE) {
+                const auto* pe = reinterpret_cast<const IMAGE_NT_HEADERS64*>(image + dos->e_lfanew);
+                if (pe->Signature == IMAGE_NT_SIGNATURE && pe->OptionalHeader.Magic == IMAGE_NT_OPTIONAL_HDR64_MAGIC) {
+                    UseNormalWindowExit(image, pe->OptionalHeader.SizeOfImage);
+                    InstallGameTickPause(image, pe->OptionalHeader.SizeOfImage);
+                }
+            }
+        }
+    }
+    return TRUE;
+}
+
+extern "C" IDirect3D9* WINAPI CreateGameDirect3D9(UINT version)
+{
+    static const bool initialized = [] { EnableGameCompatibility(); return true; }();
+    const auto create = SystemDirect3D<decltype(&Direct3DCreate9)>("Direct3DCreate9");
+    auto* d3d = create ? create(version) : nullptr;
+    if (d3d && Enabled(L"TC5_BORDERLESS"))
+        HookD3DMethod(d3d, CreateDeviceIndex, &CreateBorderlessDevice, originalCreateDevice);
+    return d3d;
+}
+
+extern "C" int WINAPI BeginD3D9Event(D3DCOLOR color, LPCWSTR name)
+{
+    const auto begin = SystemDirect3D<decltype(&D3DPERF_BeginEvent)>("D3DPERF_BeginEvent");
+    return begin ? begin(color, name) : -1;
+}
+
+extern "C" int WINAPI EndD3D9Event()
+{
+    const auto end = SystemDirect3D<decltype(&D3DPERF_EndEvent)>("D3DPERF_EndEvent");
+    return end ? end() : -1;
+}
+
+extern "C" void WINAPI SetD3D9PerfOptions(DWORD options)
+{
+    const auto set = SystemDirect3D<decltype(&D3DPERF_SetOptions)>("D3DPERF_SetOptions");
+    if (set) set(options);
+}
