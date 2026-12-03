@@ -464,8 +464,7 @@ namespace
         if (routedInput) {
             if (!TC5LocalGame::InstallAimOverride(image, pe->OptionalHeader.SizeOfImage)) return;
             TC5LocalGame::traceEvents = Enabled(L"TC5_LOCAL_DIAGNOSTICS");
-            if (Enabled(L"TC5_GAMEPAD"))
-                TC5MenuAim::Install(image, pe->OptionalHeader.SizeOfImage);
+            TC5MenuAim::Install(image, pe->OptionalHeader.SizeOfImage);
             TC5LocalGame::inputMessage = RegisterWindowMessageW(TC5LocalGame::MessageName);
         }
         for (auto* dll = reinterpret_cast<IMAGE_IMPORT_DESCRIPTOR*>(image + imports); dll->Name; ++dll) {

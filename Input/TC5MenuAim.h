@@ -6,7 +6,6 @@ namespace TC5MenuAim
     inline const unsigned char* gameImage;
     constexpr size_t WorldAddress = 0x184c088;
     constexpr size_t EngineAddress = 0x185be18;
-    constexpr size_t NameTableAddress = 0x17bce70;
 
     template <class T>
     inline T Field(const void* object, size_t offset)
@@ -28,21 +27,6 @@ namespace TC5MenuAim
         gameImage = image;
     }
 
-    inline bool InArcadeMenu()
-    {
-        auto world = Field<const void*>(gameImage, WorldAddress);
-        if (!world) return false;
-        auto map = Field<const void*>(world, 0x40); // UObject::Outer of the active world
-        auto names = Field<const void* const*>(gameImage, NameTableAddress);
-        if (!map || !names) return false;
-        auto entry = names[Field<unsigned>(map, 0x48)]; // UObject::Name index
-        if (!entry) return false;
-        const auto text = static_cast<const unsigned char*>(entry) + 0x14;
-        return (Field<unsigned char>(entry, 8) & 1)
-            ? _wcsicmp(reinterpret_cast<const wchar_t*>(text), L"tc5_attract") == 0
-            : _stricmp(reinterpret_cast<const char*>(text), "tc5_attract") == 0;
-    }
-
     struct MouseMoveEvent
     {
         unsigned type = 1;
@@ -58,6 +42,7 @@ namespace TC5MenuAim
     inline void MoveMovies(void* engine, size_t listOffset, const MouseMoveEvent& move)
     {
         auto movies = Field<void* const*>(engine, listOffset);
+        if (!movies) return;
         const auto count = Field<int>(engine, listOffset + sizeof(void*));
         for (int index = 0; index < count; ++index) {
             auto movie = movies[index];
@@ -72,12 +57,13 @@ namespace TC5MenuAim
 
     inline void Move(const POINT& point)
     {
-        if (!gameImage || !InArcadeMenu()) return;
+        if (!gameImage) return;
         auto engine = Field<void*>(gameImage, EngineAddress);
         if (!engine) return;
 
         // InputKey uses these cached pixels to construct its mouse-down or
-        // mouse-up event. Also update the movies so their visible cursor agrees.
+        // mouse-up event. Use the engine's active, input-enabled movie lists so
+        // this also works when Continue opens over a stage.
         std::memcpy(static_cast<unsigned char*>(engine) + 0x208, &point, sizeof(point));
         MouseMoveEvent move{};
         move.x = static_cast<float>(point.x);
